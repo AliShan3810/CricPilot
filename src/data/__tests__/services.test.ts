@@ -84,10 +84,13 @@ describe('match scoring service', () => {
   it('rejects invalid squads', async () => {
     const A = await seedTeam('Alpha XI', 'ALP', 3);
     const B = await seedTeam('Bravo XI', 'BRV', 3);
-    const rules = { ...presetRules('CUSTOM'), playersPerSide: 3 };
+    const rules = { ...presetRules('CUSTOM'), playersPerSide: 3, maxOversPerBowler: null };
     await expect(matchService.create({ rules, teamAId: A.team.id, teamBId: A.team.id, squadA: A.ids, squadB: B.ids })).rejects.toThrow(/different/);
-    await expect(matchService.create({ rules, teamAId: A.team.id, teamBId: B.team.id, squadA: [A.ids[0]], squadB: B.ids })).rejects.toThrow(/at least 2/);
     await expect(matchService.create({ rules, teamAId: A.team.id, teamBId: B.team.id, squadA: [...A.ids, B.ids[0]], squadB: B.ids })).rejects.toThrow();
+    await expect(matchService.create({ rules, teamAId: A.team.id, teamBId: B.team.id, squadA: [A.ids[0], A.ids[0]], squadB: [] })).rejects.toThrow(/twice/);
+    await expect(matchService.create({ rules, teamAId: A.team.id, teamBId: B.team.id, squadA: ['p_missing'], squadB: [] })).rejects.toThrow(/no longer exists/);
+    // squads are optional: a partial squad, or none at all, is fine
+    await expect(matchService.create({ rules, teamAId: A.team.id, teamBId: B.team.id, squadA: [A.ids[0]], squadB: [] })).resolves.toEqual(expect.any(String));
   });
 
   it('records events atomically, survives a reload, and supports undo/redo', async () => {
@@ -297,7 +300,9 @@ describe('quick matches with temporary teams', () => {
     await teamService.createQuick({ name: 'Night Owls', color: '#38BDF8', playerNames: ['A1', 'A2'] });
     const second = await teamService.createQuick({ name: 'Night Owls', color: '#38BDF8', playerNames: ['B1', 'B2'] });
     expect(second.team.name).toBe('Night Owls · 2');
-    await expect(teamService.createQuick({ name: 'Solo', color: '#38BDF8', playerNames: ['Only'] })).rejects.toThrow(/at least 2/);
+    // players are optional for quick teams: they can be added during the match
+    const empty = await teamService.createQuick({ name: 'Solo', color: '#38BDF8', playerNames: [] });
+    expect(empty.players).toHaveLength(0);
     await expect(teamService.createQuick({ name: 'Twins', color: '#38BDF8', playerNames: ['Sam', 'sam'] })).rejects.toThrow(/same name/);
   });
 
@@ -329,10 +334,152 @@ describe('quick matches with temporary teams', () => {
   });
 
   it('computes head-to-head from either side', () => {
-    const base = { title: 't', format: 'T20' as const, rules: presetRules('T20'), venue: null, scheduledAt: 0, tossWinnerId: null, tossDecision: null, tournamentId: null, fixtureId: null, createdAt: 0, updatedAt: 0 };
+    const base = { title: 't', format: 'T20' as const, rules: presetRules('T20'), venue: null, scheduledAt: 0, tossWinnerId: null, tossDecision: null, tournamentId: null, fixtureId: null, squadMode: 'open' as const, createdAt: 0, updatedAt: 0 };
     const m = (a: string, b: string, w: string | null, t: number) => ({ ...base, id: `${t}`, teamAId: a, teamBId: b, status: 'completed' as const, winnerTeamId: w, resultText: w ? `${w} won` : 'Match tied', completedAt: t, summary: null });
     const h = computeHeadToHead('X', 'Y', [m('X', 'Y', 'X', 1), m('Y', 'X', 'Y', 2), m('Y', 'X', null, 3), m('X', 'Z', 'X', 4)]);
     expect(h).toMatchObject({ played: 3, aWins: 1, bWins: 1, other: 1 });
     expect(h.last?.resultText).toBe('Match tied');
+  });
+});
+
+describe('dynamic squads: start without registering players', () => {
+  async function bareMatch(playersPerSide = 4) {
+    const A = await teamService.createQuick({ name: 'Street A', color: '#FF6B00', playerNames: [] });
+    const B = await teamService.createQuick({ name: 'Street B', color: '#38BDF8', playerNames: [] });
+    const rules = { ...presetRules('CUSTOM'), oversPerInnings: 1, playersPerSide, maxOversPerBowler: null };
+    const id = await matchService.create({ rules, teamAId: A.team.id, teamBId: B.team.id });
+    return { id, a: A.team.id, b: B.team.id };
+  }
+  const start = (a: string, _b: string): MatchEvent => ({ type: 'START_INNINGS', battingTeamId: a, strikerId: 'new:0', nonStrikerId: 'new:1', bowlerId: 'new:2' });
+  const openers = (a: string, b: string) => [
+    { ref: 'new:0', teamId: a, name: 'Ali', role: 'batter' as const },
+    { ref: 'new:1', teamId: a, name: 'Bilal', role: 'batter' as const },
+    { ref: 'new:2', teamId: b, name: 'Chand', role: 'bowler' as const },
+  ];
+
+  it('starts a match with only the openers, typed by name, and saves them to their teams', async () => {
+    const { id, a, b } = await bareMatch();
+    let m = await matchService.load(id);
+    expect(m.record.squadMode).toBe('open');
+    expect(m.state.setup.teamA.playerIds).toEqual([]);
+    m = await matchService.record(id, start(a, b), openers(a, b));
+    const inn = m.state.innings[0];
+    expect([inn.strikerId, inn.nonStrikerId, inn.currentBowlerId].map(x => m.players[x!].name)).toEqual(['Ali', 'Bilal', 'Chand']);
+    expect(m.matchPlayers.filter(p => !p.inSetup)).toHaveLength(3);
+    expect((await playerRepository.list(await getDb(), a)).map(p => p.name).sort()).toEqual(['Ali', 'Bilal']);
+    expect(m.rosters[b].map(p => p.name)).toEqual(['Chand']);
+    // a reload rebuilds the same squads from the log
+    const again = await matchService.load(id);
+    expect(again.state.squads[a].playerIds).toEqual(m.state.squads[a].playerIds);
+  });
+
+  it('a rejected event leaves no stray player behind', async () => {
+    const { id, a, b } = await bareMatch();
+    // the bowler placeholder is given the batting team: rejected, nothing written
+    await expect(matchService.record(id, start(a, b), [...openers(a, b).slice(0, 2), { ref: 'new:2', teamId: a, name: 'Wrong' }])).rejects.toThrow();
+    expect(await playerRepository.list(await getDb(), a)).toHaveLength(0);
+    await expect(matchService.record(id, start(a, b), [])).rejects.toThrow(/name/);
+    expect((await matchService.load(id)).events).toHaveLength(0);
+  });
+
+  it('adds the next batter after a wicket; one undo removes the ball and the choice, redo restores both', async () => {
+    const { id, a, b } = await bareMatch();
+    let m = await matchService.record(id, start(a, b), openers(a, b));
+    const ali = m.state.innings[0].strikerId!;
+    m = await matchService.record(id, d({ wicket: { type: 'bowled', batterOutId: ali } }));
+    expect(m.state.awaiting).toEqual({ kind: 'newBatter', end: 'striker' });
+    // the pending choice survives an app restart
+    expect((await matchService.load(id)).state.awaiting.kind).toBe('newBatter');
+    m = await matchService.record(id, { type: 'NEW_BATTER', batterId: 'new:batter' }, [{ ref: 'new:batter', teamId: a, name: 'Danish' }]);
+    const danish = m.state.innings[0].strikerId!;
+    expect(m.players[danish].name).toBe('Danish');
+    expect(m.state.squads[a].playerIds).toHaveLength(3);
+
+    m = await matchService.undo(id);
+    expect(m.state.innings[0].wickets).toBe(0);
+    expect(m.state.innings[0].strikerId).toBe(ali);
+    expect(m.state.squads[a].playerIds).toHaveLength(2);
+    // Danish is still named by the redo stack, so his match row is kept until redo is cleared
+    expect(m.matchPlayers.some(p => p.playerId === danish)).toBe(true);
+
+    m = await matchService.redo(id);
+    expect(m.state.innings[0].wickets).toBe(1);
+    expect(m.state.innings[0].strikerId).toBe(danish);
+    expect(m.redo).toHaveLength(0);
+
+    // change only the selection: the wicket stays and the sheet would ask again
+    m = await matchService.undo(id, 'event');
+    expect(m.state.innings[0].wickets).toBe(1);
+    expect(m.state.awaiting.kind).toBe('newBatter');
+    m = await matchService.record(id, { type: 'NEW_BATTER', batterId: 'new:batter' }, [{ ref: 'new:batter', teamId: a, name: 'Ehsan' }]);
+    // the redo stack was cleared, so Danish no longer belongs to this match (he stays a team player)
+    expect(m.matchPlayers.some(p => p.playerId === danish)).toBe(false);
+    expect(m.rosters[a].some(p => p.id === danish)).toBe(true);
+  });
+
+  it('undoing an over completion removes the bowler chosen for the next over', async () => {
+    const rules = { ...presetRules('CUSTOM'), oversPerInnings: 2, playersPerSide: 4, maxOversPerBowler: null };
+    const A = await teamService.createQuick({ name: 'Over A', color: '#FF6B00', playerNames: [] });
+    const B = await teamService.createQuick({ name: 'Over B', color: '#38BDF8', playerNames: [] });
+    const mid = await matchService.create({ rules, teamAId: A.team.id, teamBId: B.team.id });
+    let m = await matchService.record(mid, start(A.team.id, B.team.id), openers(A.team.id, B.team.id));
+    for (let i = 0; i < 6; i++) {
+      m = await matchService.record(mid, d());
+    }
+    expect(m.state.awaiting.kind).toBe('newBowler');
+    m = await matchService.record(mid, { type: 'SET_BOWLER', bowlerId: 'new:bowler' }, [{ ref: 'new:bowler', teamId: B.team.id, name: 'Faraz' }]);
+    expect(m.state.squads[B.team.id].playerIds).toHaveLength(2);
+    m = await matchService.undo(mid);
+    expect(m.state.innings[0].legalBalls).toBe(5);
+    expect(m.state.innings[0].currentBowlerId).not.toBeNull();
+    expect(m.state.squads[B.team.id].playerIds).toHaveLength(1);
+  });
+
+  it('corrects a player name without touching statistics', async () => {
+    const { id, a, b } = await bareMatch(3);
+    let m = await matchService.record(id, start(a, b), openers(a, b));
+    const ali = m.state.innings[0].strikerId!;
+    m = await matchService.record(id, d({ batRuns: 6, boundary: 6 }));
+    m = await matchService.renamePlayer(id, ali, 'Aly Khan');
+    expect(m.players[ali].name).toBe('Aly Khan');
+    expect(m.state.innings[0].batters[0]).toMatchObject({ playerId: ali, runs: 6 });
+    expect(m.record.summary?.strikerName).toBe('Aly Khan');
+    await expect(matchService.renamePlayer(id, ali, 'A')).rejects.toThrow(/at least/);
+  });
+
+  it('allows two different players with the same name', async () => {
+    const { id, a, b } = await bareMatch();
+    const m = await matchService.record(id, { type: 'START_INNINGS', battingTeamId: a, strikerId: 'new:0', nonStrikerId: 'new:1', bowlerId: 'new:2' }, [
+      { ref: 'new:0', teamId: a, name: 'Sam' },
+      { ref: 'new:1', teamId: a, name: 'Sam' },
+      { ref: 'new:2', teamId: b, name: 'Zed' },
+    ]);
+    const [s1, s2] = m.state.squads[a].playerIds;
+    expect(s1).not.toBe(s2);
+    expect([m.players[s1].name, m.players[s2].name]).toEqual(['Sam', 'Sam']);
+  });
+
+  it('existing team players keep one identity across matches', async () => {
+    const A = await seedTeam('Regulars', 'REG', 3);
+    const B = await seedTeam('Visitors', 'VIS', 3);
+    const rules = { ...presetRules('CUSTOM'), oversPerInnings: 1, playersPerSide: 3, maxOversPerBowler: null };
+    for (let i = 0; i < 2; i++) {
+      const id = await matchService.create({ rules, teamAId: A.team.id, teamBId: B.team.id });
+      await matchService.record(id, { type: 'START_INNINGS', battingTeamId: A.team.id, strikerId: A.ids[0], nonStrikerId: A.ids[1], bowlerId: B.ids[0] });
+    }
+    const m = await matchService.load((await matchService.list())[0].id);
+    const regular = m.rosters[A.team.id].find(p => p.id === A.ids[0])!;
+    expect(regular.matches).toBe(2);
+    // recently used players come first
+    expect(m.rosters[A.team.id].slice(0, 2).map(p => p.id).sort()).toEqual([A.ids[0], A.ids[1]].sort());
+  });
+
+  it('matches created before dynamic squads keep their fixed squads', async () => {
+    const { id, A, B } = await newMatch(1, 3);
+    const db = await getDb();
+    await db.execute(`UPDATE matches SET squad_mode = 'fixed' WHERE id = ?`, [id]);
+    await matchService.record(id, { type: 'START_INNINGS', battingTeamId: A.team.id, strikerId: A.ids[0], nonStrikerId: A.ids[1], bowlerId: B.ids[0] });
+    await expect(matchService.record(id, { type: 'SET_BOWLER', bowlerId: 'new:x', midOver: true }, [{ ref: 'new:x', teamId: B.team.id, name: 'Late Arrival' }])).rejects.toThrow();
+    expect((await matchService.load(id)).record.squadMode).toBe('fixed');
   });
 });

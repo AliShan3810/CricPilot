@@ -84,7 +84,9 @@
 - Animated splash and a three-page interactive onboarding
 - Cinematic dashboard: live and featured matches, fixtures, leaders, results and teams
 - Head-to-head setup with an animated VS, split team colours, saved or **temporary** teams and a quick start
-- Format cards, Playing XI (order, captain, keeper), an animated toss and opener selection
+- **Start in seconds:** name both teams, set the rules, toss, then pick just the openers and opening bowler. No squad needed
+- **Players join as they play:** a *Who's batting next?* sheet after each wicket and *Who's bowling next?* after each over, with search, recently used players and quick add by name
+- Optional squads (order, captain, keeper) for teams that like to prepare, and a live squad view where names can be corrected
 - Scorecards, analysis and ball-by-ball views for every innings
 
 </details>

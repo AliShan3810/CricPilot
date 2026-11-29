@@ -91,14 +91,14 @@ export const TeamPickerSheet = forwardRef<SheetRef, Props>(function TeamPickerSh
             </AppText>
           ) : null}
           {teams.map(t => {
-            const tooFew = (t.playerCount ?? 0) < 2;
+            const count = t.playerCount ?? 0;
             return (
               <OptionRow
                 key={t.id}
                 testID={`pick-team-${side}-${t.shortName}`}
                 title={t.name}
-                subtitle={t.id === disabledId ? 'Already playing on the other side' : tooFew ? `${t.playerCount ?? 0} players: add at least 2` : `${t.playerCount} players${t.homeGround ? ` · ${t.homeGround}` : ''}`}
-                disabled={t.id === disabledId || tooFew}
+                subtitle={t.id === disabledId ? 'Already playing on the other side' : `${count ? `${count} player${count === 1 ? '' : 's'}` : 'No players yet · add them during the match'}${t.homeGround ? ` · ${t.homeGround}` : ''}`}
+                disabled={t.id === disabledId}
                 left={<TeamBadge name={t.name} shortName={t.shortName} color={t.color} size={36} />}
                 onPress={() => onPick(t)}
               />
@@ -114,7 +114,7 @@ export const TeamPickerSheet = forwardRef<SheetRef, Props>(function TeamPickerSh
             ))}
           </View>
           <AppText variant="caption" tone="secondary">
-            Players, one per line (2–11)
+            Players (optional), one per line. Leave empty to add them as they bat or bowl.
           </AppText>
           <BottomSheetTextInput
             value={roster}

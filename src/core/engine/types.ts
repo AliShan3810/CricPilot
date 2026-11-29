@@ -24,6 +24,10 @@ export interface MatchRules {
   followOnMargin: number | null;
   lbwAllowed: boolean;
   legByesAllowed: boolean;
+  /** Street rule: one batter bats at a time and always faces (no non-striker). Absent = false. */
+  singleBatter?: boolean;
+  /** Custom rule: the same bowler may bowl consecutive overs. Absent = false (Law 17.8). */
+  consecutiveOvers?: boolean;
 }
 
 export type DeliveryKind = 'legal' | 'wide' | 'noBall';
@@ -111,10 +115,20 @@ export interface TeamSquad {
   playerIds: string[];
 }
 
+/**
+ * 'fixed': the squads in the setup are the whole team (matches created before dynamic squads).
+ * 'open': the setup squads are only the players known before play (possibly none). Players join
+ * their team when an event first names them (opener, new batter, bowler or fielder), up to
+ * `rules.playersPerSide`. Undoing that event removes them again, because squads are replayed.
+ */
+export type SquadMode = 'fixed' | 'open';
+
 export interface MatchSetup {
   rules: MatchRules;
   teamA: TeamSquad;
   teamB: TeamSquad;
+  /** Absent = 'fixed' (backwards compatible). */
+  squadMode?: SquadMode;
   /** Team that bats first, decided by the toss. Optional: START_INNINGS also names it. */
   tossWinnerId?: string | null;
   tossDecision?: 'bat' | 'bowl' | null;
@@ -284,6 +298,8 @@ export interface MatchResult {
 
 export interface MatchState {
   setup: MatchSetup;
+  /** Live squads keyed by team id: the setup squads plus players who joined during play (open squads). */
+  squads: Record<string, TeamSquad>;
   innings: InningsState[];
   currentInningsIndex: number;
   awaiting: Awaiting;

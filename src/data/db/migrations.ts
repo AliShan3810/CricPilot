@@ -155,6 +155,17 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX idx_teams_temporary ON teams(is_temporary)`,
     ],
   },
+  {
+    version: 3,
+    name: 'dynamic squads: players join a match as they appear',
+    statements: [
+      // existing matches keep their fixed squads; new matches are created with 'open' squads
+      `ALTER TABLE matches ADD COLUMN squad_mode TEXT NOT NULL DEFAULT 'fixed' CHECK (squad_mode IN ('fixed','open'))`,
+      // 1 = chosen before play (part of the match setup); 0 = joined during play (mirrors the replayed squad)
+      `ALTER TABLE match_players ADD COLUMN in_setup INTEGER NOT NULL DEFAULT 1`,
+      `CREATE INDEX idx_match_players_player ON match_players(player_id)`,
+    ],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

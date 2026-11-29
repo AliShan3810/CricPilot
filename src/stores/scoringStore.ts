@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { MatchEvent } from '../core/engine/types';
-import { matchService, type LoadedMatch } from '../services/matchService';
+import { matchService, type LoadedMatch, type NewPlayerRef } from '../services/matchService';
 import { detectEffects, type ScoringEffect } from '../features/scoring/effects';
 import { bumpData, errorMessage } from './appStore';
 import { setLastMatch } from '../data/storage/preferences';
@@ -17,8 +17,11 @@ interface ScoringState {
   effects: { id: number; list: ScoringEffect[] };
   open: (matchId: string) => Promise<void>;
   close: () => void;
-  record: (event: MatchEvent) => Promise<boolean>;
-  undo: () => Promise<boolean>;
+  /** `newPlayers` creates quick-added players named in the event by placeholder, in the same write */
+  record: (event: MatchEvent, newPlayers?: NewPlayerRef[]) => Promise<boolean>;
+  /** 'ball' undoes the last ball with the selections it prompted; 'event' only the last event */
+  undo: (scope?: 'ball' | 'event') => Promise<boolean>;
+  renamePlayer: (playerId: string, name: string) => Promise<boolean>;
   redo: () => Promise<boolean>;
   correct: (eventId: string, event: MatchEvent) => Promise<boolean>;
   setToss: (winnerId: string, decision: 'bat' | 'bowl') => Promise<boolean>;
@@ -79,16 +82,20 @@ export const useScoring = create<ScoringState>((set, get) => {
     close() {
       set({ matchId: null, match: null, error: null, effects: { id: 0, list: [] } });
     },
-    record(event) {
+    record(event, newPlayers) {
       const id = get().matchId;
       if (!id) {
         return Promise.resolve(false);
       }
-      return mutate(() => matchService.record(id, event), event);
+      return mutate(() => matchService.record(id, event, newPlayers), event);
     },
-    undo() {
+    undo(scope = 'ball') {
       const id = get().matchId;
-      return id ? mutate(() => matchService.undo(id)) : Promise.resolve(false);
+      return id ? mutate(() => matchService.undo(id, scope)) : Promise.resolve(false);
+    },
+    renamePlayer(playerId, name) {
+      const id = get().matchId;
+      return id ? mutate(() => matchService.renamePlayer(id, playerId, name)) : Promise.resolve(false);
     },
     redo() {
       const id = get().matchId;

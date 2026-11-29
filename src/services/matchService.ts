@@ -1,11 +1,12 @@
-import { replay } from '../core/engine/engine';
+import { replay, squadOf, teamOfPlayer } from '../core/engine/engine';
+import { eventPlayerIds, isNewPlayerRef, isPromptedSelection, mapEventPlayers, undoGroupSize } from '../core/engine/players';
 import { validateRules } from '../core/engine/rules';
 import { playerMatchStats } from '../core/engine/stats';
 import { EngineError, type MatchEvent, type MatchRules, type MatchSetup, type MatchState } from '../core/engine/types';
 import { ValidationError, cleanName } from '../core/utils/validation';
 import { getDb } from '../data/db/database';
 import type { SqlExecutor } from '../data/db/driver';
-import type { MatchPlayer, MatchRecord, Player, StoredEvent, Team } from '../data/models';
+import type { MatchPlayer, MatchRecord, Player, PlayerRole, RosterPlayer, StoredEvent, Team } from '../data/models';
 import { matchRepository } from '../data/repositories/matchRepository';
 import { playerRepository } from '../data/repositories/playerRepository';
 import { teamRepository } from '../data/repositories/teamRepository';
@@ -16,11 +17,26 @@ export interface LoadedMatch {
   record: MatchRecord;
   setup: MatchSetup;
   teams: { a: Team; b: Team };
+  /** every player who may appear in this match: the match squads plus both teams' rosters */
   players: Record<string, Player>;
   matchPlayers: MatchPlayer[];
+  /** each team's saved players, most recently used first (for the player pickers) */
+  rosters: Record<string, RosterPlayer[]>;
   events: StoredEvent[];
   redo: StoredEvent[];
   state: MatchState;
+}
+
+/**
+ * A player created in the same write as the event that names them. The event uses `ref`
+ * (for example "new:0") in place of the id; the service creates the player, saves them to
+ * `teamId` and substitutes the real id before validating, all in one transaction.
+ */
+export interface NewPlayerRef {
+  ref: string;
+  teamId: string;
+  name: string;
+  role?: PlayerRole;
 }
 
 export interface CreateMatchInput {
@@ -30,9 +46,12 @@ export interface CreateMatchInput {
   teamBId: string;
   venue?: string | null;
   scheduledAt?: number | null;
-  /** Playing XI in batting order for each team */
-  squadA: string[];
-  squadB: string[];
+  /**
+   * Optional squads in batting order. Leave empty to add players as the match goes on: new
+   * matches have open squads, so anyone named at the toss, a wicket or an over joins their team.
+   */
+  squadA?: string[];
+  squadB?: string[];
   captainA?: string | null;
   captainB?: string | null;
   keeperA?: string | null;
@@ -49,14 +68,13 @@ export class ScoringError extends Error {
 }
 
 function validateSquads(input: CreateMatchInput): void {
-  const { rules, squadA, squadB } = input;
+  const { rules } = input;
+  const squadA = input.squadA ?? [];
+  const squadB = input.squadB ?? [];
   if (input.teamAId === input.teamBId) {
     throw new ValidationError('teams', 'Choose two different teams.');
   }
   for (const [label, sq] of [['first', squadA], ['second', squadB]] as const) {
-    if (sq.length < 2) {
-      throw new ValidationError('squad', `The ${label} team needs at least 2 players.`);
-    }
     if (sq.length > rules.playersPerSide) {
       throw new ValidationError('squad', `The ${label} team has more than ${rules.playersPerSide} players.`);
     }
@@ -73,7 +91,7 @@ function validateSquads(input: CreateMatchInput): void {
   }
 }
 
-async function buildSetup(db: SqlExecutor, record: MatchRecord): Promise<{ setup: MatchSetup; teams: { a: Team; b: Team }; matchPlayers: MatchPlayer[]; players: Record<string, Player> }> {
+async function buildSetup(db: SqlExecutor, record: MatchRecord): Promise<{ setup: MatchSetup; teams: { a: Team; b: Team } }> {
   const [a, b, matchPlayers] = await Promise.all([
     teamRepository.get(db, record.teamAId),
     teamRepository.get(db, record.teamBId),
@@ -82,21 +100,70 @@ async function buildSetup(db: SqlExecutor, record: MatchRecord): Promise<{ setup
   if (!a || !b) {
     throw new ScoringError('One of the teams in this match is missing.', 'MISSING_TEAM');
   }
-  const playerList = await playerRepository.getMany(db, matchPlayers.map(p => p.playerId));
-  const players: Record<string, Player> = {};
-  for (const p of playerList) {
-    players[p.id] = p;
-  }
+  // Only players picked before play are part of the setup. Players who joined during play are
+  // re-added by replaying the events that named them, so undo removes them again.
   const squadFor = (teamId: string) =>
-    matchPlayers.filter(p => p.teamId === teamId).sort((x, y) => x.battingOrder - y.battingOrder).map(p => p.playerId);
+    matchPlayers
+      .filter(p => p.teamId === teamId && (p.inSetup || record.squadMode !== 'open'))
+      .sort((x, y) => x.battingOrder - y.battingOrder)
+      .map(p => p.playerId);
   const setup: MatchSetup = {
     rules: record.rules,
     teamA: { id: a.id, name: a.name, shortName: a.shortName, playerIds: squadFor(a.id) },
     teamB: { id: b.id, name: b.name, shortName: b.shortName, playerIds: squadFor(b.id) },
     tossWinnerId: record.tossWinnerId,
     tossDecision: record.tossDecision,
+    squadMode: record.squadMode,
   };
-  return { setup, teams: { a, b }, matchPlayers, players };
+  return { setup, teams: { a, b } };
+}
+
+/** Everyone the match screens may need a name for: match squads plus both teams' rosters. */
+async function loadPeople(db: SqlExecutor, matchId: string, teams: { a: Team; b: Team }): Promise<{ players: Record<string, Player>; matchPlayers: MatchPlayer[]; rosters: Record<string, RosterPlayer[]> }> {
+  const [matchPlayers, rosterA, rosterB] = await Promise.all([
+    matchRepository.getPlayers(db, matchId),
+    playerRepository.roster(db, teams.a.id),
+    playerRepository.roster(db, teams.b.id),
+  ]);
+  const players: Record<string, Player> = {};
+  for (const p of [...rosterA, ...rosterB]) {
+    players[p.id] = p;
+  }
+  const missing = matchPlayers.map(p => p.playerId).filter(id => !players[id]);
+  for (const p of await playerRepository.getMany(db, missing)) {
+    players[p.id] = p;
+  }
+  return { players, matchPlayers, rosters: { [teams.a.id]: rosterA, [teams.b.id]: rosterB } };
+}
+
+/**
+ * Keeps match_players in step with the replayed squads of an open match: players who joined
+ * during play get a row (so they count as having played, and their names load), and rows for
+ * players whose joining event was undone are removed, unless the redo stack still names them.
+ */
+async function syncSquadRows(tx: SqlExecutor, matchId: string, state: MatchState, redo: StoredEvent[]): Promise<void> {
+  const rows = await matchRepository.getPlayers(tx, matchId);
+  const byId = new Map(rows.map(r => [r.playerId, r]));
+  const keep = new Set<string>();
+  for (const teamId of [state.setup.teamA.id, state.setup.teamB.id]) {
+    const ids = squadOf(state, teamId).playerIds;
+    for (let i = 0; i < ids.length; i++) {
+      const pid = ids[i];
+      keep.add(pid);
+      const row = byId.get(pid);
+      if (!row) {
+        await matchRepository.addPlayer(tx, matchId, { teamId, playerId: pid, battingOrder: i + 1, isCaptain: false, isKeeper: false, inSetup: false });
+      } else if (!row.inSetup && row.battingOrder !== i + 1) {
+        await matchRepository.updatePlayerOrder(tx, matchId, pid, i + 1);
+      }
+    }
+  }
+  const stillNamed = new Set(redo.flatMap(e => eventPlayerIds(e.event)));
+  for (const r of rows) {
+    if (!r.inSetup && !keep.has(r.playerId) && !stillNamed.has(r.playerId)) {
+      await matchRepository.removePlayer(tx, matchId, r.playerId);
+    }
+  }
 }
 
 function names(players: Record<string, Player>): Record<string, string> {
@@ -124,10 +191,14 @@ async function persistDerived(tx: SqlExecutor, matchId: string): Promise<LoadedM
   if (!record) {
     throw new ScoringError('Match not found.', 'NOT_FOUND');
   }
-  const { setup, teams, matchPlayers, players } = await buildSetup(tx, record);
+  const { setup, teams } = await buildSetup(tx, record);
   const events = await matchRepository.activeEvents(tx, matchId);
   const redo = await matchRepository.redoStack(tx, matchId);
   const state = replayOrThrow(setup, events.map(e => e.event));
+  if (record.squadMode === 'open') {
+    await syncSquadRows(tx, matchId, state, redo);
+  }
+  const { players, matchPlayers, rosters } = await loadPeople(tx, matchId, teams);
   const status = statusFor(state, events.length);
   const summary = buildSummary(state, names(players));
   await matchRepository.updateDerived(tx, matchId, {
@@ -141,7 +212,42 @@ async function persistDerived(tx: SqlExecutor, matchId: string): Promise<LoadedM
   if (updated.fixtureId) {
     await tournamentService.syncFixture(tx, updated);
   }
-  return { record: updated, setup, teams, players, matchPlayers, events, redo, state };
+  return { record: updated, setup, teams, players, matchPlayers, rosters, events, redo, state };
+}
+
+/** Rejects player ids that do not exist (for example a player deleted on another screen). */
+async function assertPlayersExist(tx: SqlExecutor, ids: string[]): Promise<void> {
+  const unique = [...new Set(ids)];
+  const found = await playerRepository.getMany(tx, unique);
+  if (found.length !== unique.length) {
+    throw new ScoringError('One of the chosen players no longer exists. Choose again.', 'MISSING_PLAYER');
+  }
+}
+
+/** Creates the new players an event refers to and returns the event with their real ids. */
+async function resolveNewPlayers(tx: SqlExecutor, record: MatchRecord, event: MatchEvent, newPlayers: NewPlayerRef[]): Promise<{ event: MatchEvent; created: Array<{ id: string; teamId: string }> }> {
+  const created: Array<{ id: string; teamId: string }> = [];
+  const ids: Record<string, string> = {};
+  const used = new Set(eventPlayerIds(event));
+  for (const np of newPlayers) {
+    if (!isNewPlayerRef(np.ref) || ids[np.ref]) {
+      throw new ScoringError('Each new player needs its own placeholder.', 'INVALID_NEW_PLAYER');
+    }
+    if (!used.has(np.ref)) {
+      continue; // not named by the event: nothing to create
+    }
+    if (np.teamId !== record.teamAId && np.teamId !== record.teamBId) {
+      throw new ValidationError('teamId', 'New players must join one of the two teams.');
+    }
+    const p = await playerRepository.create(tx, { name: np.name, teamId: np.teamId, role: np.role ?? 'allRounder', battingStyle: 'right' });
+    ids[np.ref] = p.id;
+    created.push({ id: p.id, teamId: np.teamId });
+  }
+  const resolved = mapEventPlayers(event, id => ids[id] ?? id);
+  if (eventPlayerIds(resolved).some(isNewPlayerRef)) {
+    throw new ScoringError('Enter a name for the new player.', 'INVALID_NEW_PLAYER');
+  }
+  return { event: resolved, created };
 }
 
 export const matchService = {
@@ -155,6 +261,7 @@ export const matchService = {
       }
       const title = cleanName(input.title ?? '') || `${a.shortName} vs ${b.shortName}`;
       const id = await matchRepository.insert(tx, {
+        squadMode: 'open',
         title: title.slice(0, 60),
         rules: input.rules,
         teamAId: a.id,
@@ -164,10 +271,11 @@ export const matchService = {
         tournamentId: input.tournamentId ?? null,
         fixtureId: input.fixtureId ?? null,
       });
-      const rows: Omit<MatchPlayer, 'matchId'>[] = [
-        ...input.squadA.map((playerId, i) => ({ teamId: a.id, playerId, battingOrder: i + 1, isCaptain: playerId === input.captainA, isKeeper: playerId === input.keeperA })),
-        ...input.squadB.map((playerId, i) => ({ teamId: b.id, playerId, battingOrder: i + 1, isCaptain: playerId === input.captainB, isKeeper: playerId === input.keeperB })),
+      const rows: Array<Omit<MatchPlayer, 'matchId' | 'inSetup'>> = [
+        ...(input.squadA ?? []).map((playerId, i) => ({ teamId: a.id, playerId, battingOrder: i + 1, isCaptain: playerId === input.captainA, isKeeper: playerId === input.keeperA })),
+        ...(input.squadB ?? []).map((playerId, i) => ({ teamId: b.id, playerId, battingOrder: i + 1, isCaptain: playerId === input.captainB, isKeeper: playerId === input.keeperB })),
       ];
+      await assertPlayersExist(tx, rows.map(r => r.playerId));
       await matchRepository.setPlayers(tx, id, rows);
       if (input.fixtureId) {
         await tournamentService.linkFixture(tx, input.fixtureId, id);
@@ -202,15 +310,20 @@ export const matchService = {
     if (!record) {
       throw new ScoringError('Match not found.', 'NOT_FOUND');
     }
-    const { setup, teams, matchPlayers, players } = await buildSetup(db, record);
+    const { setup, teams } = await buildSetup(db, record);
     const events = await matchRepository.activeEvents(db, matchId);
     const redo = await matchRepository.redoStack(db, matchId);
     const state = replayOrThrow(setup, events.map(e => e.event));
-    return { record, setup, teams, players, matchPlayers, events, redo, state };
+    const { players, matchPlayers, rosters } = await loadPeople(db, matchId, teams);
+    return { record, setup, teams, players, matchPlayers, rosters, events, redo, state };
   },
 
-  /** Records a new event atomically. A new event clears the redo stack. */
-  async record(matchId: string, event: MatchEvent): Promise<LoadedMatch> {
+  /**
+   * Records a new event atomically. A new event clears the redo stack. `newPlayers` creates
+   * players named in the event by placeholder (quick add from a picker) in the same transaction,
+   * so a rejected event never leaves a stray player behind.
+   */
+  async record(matchId: string, event: MatchEvent, newPlayers: NewPlayerRef[] = []): Promise<LoadedMatch> {
     const db = await getDb();
     return db.transaction(async tx => {
       const record = await matchRepository.get(tx, matchId);
@@ -219,27 +332,42 @@ export const matchService = {
       }
       const { setup } = await buildSetup(tx, record);
       const events = await matchRepository.activeEvents(tx, matchId);
-      // validate before writing anything
-      replayOrThrow(setup, [...events.map(e => e.event), event]);
+      const { event: resolved, created } = await resolveNewPlayers(tx, record, event, newPlayers);
+      // validate before writing the event
+      const next = replayOrThrow(setup, [...events.map(e => e.event), resolved]);
+      for (const c of created) {
+        if (teamOfPlayer(next, c.id) !== c.teamId) {
+          throw new ScoringError('The new player was added to the wrong team.', 'INVALID_NEW_PLAYER');
+        }
+      }
+      await assertPlayersExist(tx, eventPlayerIds(resolved));
       await matchRepository.clearRedo(tx, matchId);
-      await matchRepository.appendEvent(tx, matchId, event);
+      await matchRepository.appendEvent(tx, matchId, resolved);
       return persistDerived(tx, matchId);
     });
   },
 
-  async undo(matchId: string): Promise<LoadedMatch> {
+  /**
+   * Undo. 'ball' (the default) removes the last ball together with the player selections it
+   * prompted (next batter, next over's bowler), so the scorer is back to before that ball.
+   * 'event' removes only the last event, which is how a wrong selection is changed.
+   */
+  async undo(matchId: string, scope: 'ball' | 'event' = 'ball'): Promise<LoadedMatch> {
     const db = await getDb();
     return db.transaction(async tx => {
       const events = await matchRepository.activeEvents(tx, matchId);
-      const last = events[events.length - 1];
-      if (!last) {
+      if (events.length === 0) {
         throw new ScoringError('There is nothing to undo.', 'NOTHING_TO_UNDO');
       }
-      await matchRepository.setEventStatus(tx, last.id, 'undone');
+      const n = scope === 'event' ? 1 : undoGroupSize(events.map(e => e.event));
+      for (const e of events.slice(events.length - n)) {
+        await matchRepository.setEventStatus(tx, e.id, 'undone');
+      }
       return persistDerived(tx, matchId);
     });
   },
 
+  /** Redoes the next undone event and the player selections that followed it. */
   async redo(matchId: string): Promise<LoadedMatch> {
     const db = await getDb();
     return db.transaction(async tx => {
@@ -250,9 +378,31 @@ export const matchService = {
       }
       const record = (await matchRepository.get(tx, matchId))!;
       const { setup } = await buildSetup(tx, record);
-      const events = await matchRepository.activeEvents(tx, matchId);
-      replayOrThrow(setup, [...events.map(e => e.event), next.event]);
+      const log = (await matchRepository.activeEvents(tx, matchId)).map(e => e.event);
+      replayOrThrow(setup, [...log, next.event]);
       await matchRepository.setEventStatus(tx, next.id, 'active');
+      log.push(next.event);
+      for (const follow of redo.slice(1)) {
+        if (!isPromptedSelection(follow.event)) {
+          break;
+        }
+        try {
+          replay(setup, [...log, follow.event]);
+        } catch {
+          break;
+        }
+        await matchRepository.setEventStatus(tx, follow.id, 'active');
+        log.push(follow.event);
+      }
+      return persistDerived(tx, matchId);
+    });
+  },
+
+  /** Corrects a player's name during or after a match. Statistics follow the player id, so nothing else changes. */
+  async renamePlayer(matchId: string, playerId: string, name: string): Promise<LoadedMatch> {
+    const db = await getDb();
+    return db.transaction(async tx => {
+      await playerRepository.rename(tx, playerId, name);
       return persistDerived(tx, matchId);
     });
   },

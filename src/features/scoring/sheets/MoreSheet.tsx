@@ -6,11 +6,13 @@ import { AppText } from '../../../components/AppText';
 import { Button } from '../../../components/Button';
 import { Chip, OptionRow, SegmentedControl, Stepper, SwitchRow } from '../../../components/Controls';
 import { Icon } from '../../../components/Icon';
-import { availableBatters, bowlerEligibility } from '../../../core/engine/engine';
 import type { DeliveryPayload, InningsState, MatchEvent, MatchState } from '../../../core/engine/types';
-import type { Team } from '../../../data/models';
+import type { RosterPlayer, Team } from '../../../data/models';
+import type { NewPlayerRef } from '../../../services/matchService';
 import { useSettings } from '../../../stores/settingsStore';
 import { spacing, useTheme } from '../../../theme';
+import { PlayerPicker } from '../PlayerPicker';
+import { batterPicker, bowlerPicker, choiceToRef } from '../playerOptions';
 
 type View_ = 'menu' | 'runs' | 'retire' | 'penalty' | 'revise' | 'bowler' | 'end' | 'timedOut';
 
@@ -19,14 +21,18 @@ interface Props {
   inn: InningsState | null;
   teams: Record<string, Team>;
   names: Record<string, string>;
-  onEvent: (e: MatchEvent) => void;
+  rosters: Record<string, RosterPlayer[]>;
+  onEvent: (e: MatchEvent, newPlayers?: NewPlayerRef[]) => void;
   onDelivery: (d: DeliveryPayload) => void;
   onCorrect: () => void;
   onScorecard: () => void;
+  onSquads: () => void;
+  /** set when the last event was a batter/bowler choice that can still be changed */
+  changeSelection?: { label: string; onPress: () => void } | null;
 }
 
 /** Less common scoring actions, kept out of the main pad so it stays fast and simple. */
-export const MoreSheet = forwardRef<SheetRef, Props>(function MoreSheetImpl({ state, inn, teams, names, onEvent, onDelivery, onCorrect, onScorecard }, ref) {
+export const MoreSheet = forwardRef<SheetRef, Props>(function MoreSheetImpl({ state, inn, teams, names, rosters, onEvent, onDelivery, onCorrect, onScorecard, onSquads, changeSelection }, ref) {
   const { colors } = useTheme();
   const [view, setView] = useState<View_>('menu');
   const recordShots = useSettings(s => s.recordShots);
@@ -69,6 +75,8 @@ export const MoreSheet = forwardRef<SheetRef, Props>(function MoreSheetImpl({ st
     <AppBottomSheet ref={ref} title={view === 'menu' ? 'More options' : titleFor(view)} snapPoints={['85%']} onDismiss={() => setView('menu')} testID="sheet-more">
       {view === 'menu' ? (
         <>
+          {changeSelection ? <OptionRow title={changeSelection.label} subtitle="Chose the wrong player? Pick again (nothing else changes)" onPress={changeSelection.onPress} testID="more-change-selection" left={<Icon name="undo" color={colors.primary} />} /> : null}
+          <OptionRow title="Squads & player names" subtitle="Who has played so far · correct a name" onPress={onSquads} testID="more-squads" left={<Icon name="users" color={colors.primary} />} />
           {canDeliver ? <OptionRow title="Other runs" subtitle="All-run 4, 5 or 7, or a six that was run" onPress={() => go('runs')} testID="more-runs" left={<Icon name="ball" color={colors.primary} />} /> : null}
           {live && inn.strikerId && inn.nonStrikerId ? (
             <OptionRow title="Swap strike" subtitle="Correct who is facing" onPress={() => done({ type: 'SWAP_STRIKE' })} testID="more-swap" left={<Icon name="swap" color={colors.primary} />} />
@@ -113,9 +121,16 @@ export const MoreSheet = forwardRef<SheetRef, Props>(function MoreSheetImpl({ st
           <AppText variant="body" tone="secondary">
             The new bowler finishes the over. Each bowler is credited with their own balls.
           </AppText>
-          {bowlerEligibility(state, inn, true).map(b => (
-            <OptionRow key={b.playerId} title={names[b.playerId]} subtitle={b.reason ?? undefined} disabled={!b.eligible} onPress={() => done({ type: 'SET_BOWLER', bowlerId: b.playerId, midOver: true })} />
-          ))}
+          <PlayerPicker
+            model={bowlerPicker(state, inn, rosters[inn.bowlingTeamId] ?? [], names, true)}
+            color={teams[inn.bowlingTeamId]?.color ?? colors.primary}
+            onPick={c => {
+              const r = choiceToRef(c, inn.bowlingTeamId, 'new:bowler', 'bowler');
+              setView('menu');
+              onEvent({ type: 'SET_BOWLER', bowlerId: r.id, midOver: true }, r.newPlayer ? [r.newPlayer] : []);
+            }}
+            testID="midover-picker"
+          />
           {back}
         </>
       ) : null}
@@ -141,11 +156,23 @@ export const MoreSheet = forwardRef<SheetRef, Props>(function MoreSheetImpl({ st
           <AppText variant="body" tone="secondary">
             Choose the incoming batter who was timed out.
           </AppText>
-          {availableBatters(state, inn)
-            .filter(id => !inn.batters.some(b => b.playerId === id))
-            .map(id => (
-              <OptionRow key={id} title={names[id]} onPress={() => done({ type: 'NON_DELIVERY_DISMISSAL', batterId: id, how: 'timedOut' })} />
-            ))}
+          {(() => {
+            const model = batterPicker(state, inn, rosters[inn.battingTeamId] ?? [], names);
+            // only a batter who has not yet come in can be timed out
+            const fresh = { ...model, options: model.options.filter(o => !inn.batters.some(b => b.playerId === o.id)) };
+            return (
+              <PlayerPicker
+                model={fresh}
+                color={teams[inn.battingTeamId]?.color ?? colors.primary}
+                onPick={c => {
+                  const r = choiceToRef(c, inn.battingTeamId, 'new:batter', 'batter');
+                  setView('menu');
+                  onEvent({ type: 'NON_DELIVERY_DISMISSAL', batterId: r.id, how: 'timedOut' }, r.newPlayer ? [r.newPlayer] : []);
+                }}
+                testID="timedout-picker"
+              />
+            );
+          })()}
           {back}
         </>
       ) : null}

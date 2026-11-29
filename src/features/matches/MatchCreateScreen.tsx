@@ -39,7 +39,8 @@ const FORMATS: Array<{ f: MatchFormat; sub: string }> = [
   { f: 'CUSTOM', sub: 'Your rules' },
 ];
 const OVER_CHIPS = [5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50];
-export const FLOW_STEPS = ['Teams', 'Setup', 'XI', 'Toss', 'Openers'];
+/** Squads are optional (picked inside the Setup step), so the flow is four steps. */
+export const FLOW_STEPS = ['Teams', 'Setup', 'Toss', 'Openers'];
 
 interface XI {
   ids: string[];
@@ -123,7 +124,7 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
     return map;
   }, [players.data]);
 
-  // default XI: first N players of each squad (kept when the squad still contains them)
+  // Squads are optional: nobody is pre-selected. Keep only choices still valid for the team and size.
   useEffect(() => {
     setXi(prev => {
       const next = { ...prev };
@@ -132,14 +133,9 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
           continue;
         }
         const squad = squads[id] ?? [];
-        const current = next[id];
-        const valid = current ? current.ids.filter(p => squad.some(s => s.id === p)).slice(0, rules.playersPerSide) : [];
-        if (!current || valid.length === 0) {
-          const ids = squad.slice(0, rules.playersPerSide).map(p => p.id);
-          next[id] = { ids, captain: ids[0] ?? null, keeper: squad.find(p => p.role === 'wicketKeeper' && ids.includes(p.id))?.id ?? null };
-        } else {
-          next[id] = { ...current, ids: valid };
-        }
+        const current = next[id] ?? { ids: [], captain: null, keeper: null };
+        const ids = current.ids.filter(p => squad.some(s => s.id === p)).slice(0, rules.playersPerSide);
+        next[id] = { ids, captain: current.captain && ids.includes(current.captain) ? current.captain : null, keeper: current.keeper && ids.includes(current.keeper) ? current.keeper : null };
       }
       return next;
     });
@@ -148,10 +144,7 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
   const a = teamA ? teamMap[teamA] ?? null : null;
   const b = teamB ? teamMap[teamB] ?? null : null;
   const ruleIssues = validateRules(rules);
-  const xiProblems = [teamA, teamB]
-    .filter((t): t is string => !!t)
-    .map(t => ((xi[t]?.ids.length ?? 0) < 2 ? `${teamMap[t]?.name ?? 'A team'} needs at least 2 players in the XI.` : null))
-    .filter(Boolean) as string[];
+  const picked = (t: string | null) => (t ? xi[t]?.ids.length ?? 0 : 0);
   const permanentTeams = (teams.data ?? []).filter(t => !t.isTemporary || t.id === teamA || t.id === teamB);
 
   const go = (s: Step) => {
@@ -175,12 +168,9 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
     return c ? `Captain: ${(players.data ?? []).find(p => p.id === c)?.name ?? ''}` : undefined;
   };
 
+  /** Creates the match with any squads picked on the optional squads step (none is fine: players join as they play). */
   const create = async () => {
     if (!teamA || !teamB) {
-      return;
-    }
-    if (xiProblems.length) {
-      toast(xiProblems[0], 'error');
       return;
     }
     setSaving(true);
@@ -191,12 +181,12 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
         teamAId: teamA,
         teamBId: teamB,
         venue,
-        squadA: xi[teamA].ids,
-        squadB: xi[teamB].ids,
-        captainA: xi[teamA].captain,
-        captainB: xi[teamB].captain,
-        keeperA: xi[teamA].keeper,
-        keeperB: xi[teamB].keeper,
+        squadA: xi[teamA]?.ids ?? [],
+        squadB: xi[teamB]?.ids ?? [],
+        captainA: xi[teamA]?.captain ?? null,
+        captainB: xi[teamB]?.captain ?? null,
+        keeperA: xi[teamA]?.keeper ?? null,
+        keeperB: xi[teamB]?.keeper ?? null,
         tournamentId: tournamentId ?? null,
         fixtureId: fixtureId ?? null,
       });
@@ -217,9 +207,9 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
   return (
     <ScreenBackground source={bg} dim={step === 0 ? 0.05 : 0.3} imageOpacity={1}>
       {step === 0 && a && b ? <SplitColors a={a.color} b={b.color} opacity={0.35} /> : null}
-      <AppHeader title={step === 0 ? 'Head to head' : step === 1 ? 'Match setup' : 'Playing XI'} subtitle={fixtureId ? 'Tournament fixture' : 'New match'} onBack={() => (step > 0 ? go((step - 1) as Step) : navigation.goBack())} />
+      <AppHeader title={step === 0 ? 'Head to head' : step === 1 ? 'Match setup' : 'Squads (optional)'} subtitle={fixtureId ? 'Tournament fixture' : 'New match'} onBack={() => (step > 0 ? go((step - 1) as Step) : navigation.goBack())} />
       <View style={styles.flowWrap}>
-        <FlowSteps current={step} />
+        <FlowSteps current={Math.min(step, 1)} />
       </View>
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 130 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <Animated.View key={step} entering={entering} exiting={exiting} style={styles.gap}>
@@ -353,7 +343,9 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
                         <SwitchRow label="Free hit after a no-ball" value={rules.freeHit} onChange={v => patch({ freeHit: v })} />
                         <SwitchRow label="LBW" value={rules.lbwAllowed} onChange={v => patch({ lbwAllowed: v })} />
                         <SwitchRow label="Leg byes" value={rules.legByesAllowed} onChange={v => patch({ legByesAllowed: v })} />
-                        <SwitchRow label="Last man stands" description="The last batter can bat alone" value={rules.lastManStands} onChange={v => patch({ lastManStands: v })} />
+                        <SwitchRow label="Single batter" description="Street rules: one batter at a time, always on strike" value={!!rules.singleBatter} onChange={v => patch({ singleBatter: v, lastManStands: v ? false : rules.lastManStands })} testID="rule-single-batter" />
+                        {!rules.singleBatter ? <SwitchRow label="Last man stands" description="The last batter can bat alone" value={rules.lastManStands} onChange={v => patch({ lastManStands: v })} /> : null}
+                        <SwitchRow label="Consecutive overs" description="Let the same bowler bowl two overs in a row" value={!!rules.consecutiveOvers} onChange={v => patch({ consecutiveOvers: v })} testID="rule-consecutive" />
                         {rules.inningsPerSide === 1 ? <SwitchRow label="Super over on a tie" value={rules.superOverOnTie} onChange={v => patch({ superOverOnTie: v })} /> : null}
                         {rules.inningsPerSide === 2 ? <Stepper label="Follow-on margin" value={rules.followOnMargin} min={50} max={400} step={25} allowNull nullLabel="Off" onChange={v => patch({ followOnMargin: v })} /> : null}
                       </Card>
@@ -374,6 +366,11 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
 
           {step === 2 && a && b ? (
             <>
+              <Card glass>
+                <AppText variant="body" tone="secondary">
+                  Optional. Players you pick here are ready at the toss; anyone else can be added by name when they come in to bat, bowl or take a catch.
+                </AppText>
+              </Card>
               <SegmentedControl value={xiTab} onChange={setXiTab} testIDPrefix="xi-team" options={[{ value: 'a', label: a.name }, { value: 'b', label: b.name }]} />
               {[a, b]
                 .filter((t, i) => (xiTab === 'a' ? i === 0 : i === 1))
@@ -388,11 +385,6 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
                     onAddPlayer={() => navigation.navigate('PlayerForm', { teamId: t.id })}
                   />
                 ))}
-              {xiProblems.map(p => (
-                <AppText key={p} variant="caption" tone="danger">
-                  {p}
-                </AppText>
-              ))}
             </>
           ) : null}
         </Animated.View>
@@ -405,13 +397,20 @@ export function MatchCreateScreen({ navigation, route }: RootScreenProps<'MatchC
             <Button label="Set up match" size="lg" style={styles.flex} disabled={!a || !b} onPress={() => go(1)} testID="match-next" />
           </View>
         ) : step === 1 ? (
-          <Button label="Pick the Playing XI" size="lg" disabled={ruleIssues.length > 0} onPress={() => go(2)} testID="match-to-xi" />
+          <>
+            <Button label="Continue to toss" size="lg" disabled={ruleIssues.length > 0} loading={saving} onPress={create} testID="match-create" />
+            <Button label={picked(teamA) + picked(teamB) > 0 ? `Squads picked (${picked(teamA)} + ${picked(teamB)}) · edit` : 'Pick squads first (optional)'} variant="ghost" disabled={ruleIssues.length > 0} onPress={() => go(2)} testID="match-to-xi" />
+          </>
         ) : (
-          <Button label="Continue to toss" size="lg" disabled={xiProblems.length > 0} loading={saving} onPress={create} testID="match-create" />
+          <Button label="Continue to toss" size="lg" loading={saving} onPress={create} testID="match-create-squads" />
         )}
         {step === 0 && a && b ? (
           <AppText variant="caption" tone="muted" align="center">
-            Quick start uses {FORMAT_LABELS[rules.format]} rules and the first {rules.playersPerSide} players of each squad.
+            Quick start uses {FORMAT_LABELS[rules.format]} rules. Add players as they come in to bat or bowl.
+          </AppText>
+        ) : step === 1 ? (
+          <AppText variant="caption" tone="muted" align="center">
+            No squad needed: choose the openers after the toss and add players as the match goes on.
           </AppText>
         ) : null}
       </View>

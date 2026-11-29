@@ -32,9 +32,7 @@ name: Create a custom match, toss, start innings and score runs
 - assertVisible:
     id: rule-bowler-limit-value
     text: ".*No limit.*"
-- tapOn:
-    id: match-to-xi
-# Step 3: Playing XI
+# No squad step: go straight to the toss (squads are optional)
 - tapOn:
     id: match-create
 - extendedWaitUntil:
@@ -55,12 +53,16 @@ name: Create a custom match, toss, start innings and score runs
     visible:
       id: sheet-start-innings
     timeout: 8000
+# openers come from the saved team; each pick moves to the next slot
 - tapOn:
-    id: "opener-Ali Raza"
+    id: "pick-Ali Raza"
 - tapOn:
-    id: "opener-Babar Khan"
+    id: "pick-Babar Khan"
 - tapOn:
-    id: "openbowler-Danish Ali"
+    id: "pick-Danish Ali"
+- assertVisible:
+    id: slot-bowler
+    text: ".*Danish Ali.*"
 - tapOn:
     id: start-innings-confirm
 - tapOn:

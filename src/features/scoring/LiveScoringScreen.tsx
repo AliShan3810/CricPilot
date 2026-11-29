@@ -9,10 +9,13 @@ import { Button } from '../../components/Button';
 import { OptionRow } from '../../components/Controls';
 import { AppBottomSheet } from '../../components/AppBottomSheet';
 import { ScreenBackground } from '../../components/ScreenBackground';
-import { availableBatters, bowlerEligibility, describeAwaiting } from '../../core/engine/engine';
-import { fixed, economy } from '../../core/engine/selectors';
+import { confirmAlert } from '../../components/ConfirmDialog';
+import { describeAwaiting } from '../../core/engine/engine';
+import { isPromptedSelection } from '../../core/engine/players';
+import { DISMISSAL_LABELS } from '../../core/engine/rules';
 import type { DeliveryKind, DeliveryPayload, MatchEvent, ShotInfo } from '../../core/engine/types';
 import type { Team } from '../../data/models';
+import type { NewPlayerRef } from '../../services/matchService';
 import { haptic } from '../../services/haptics';
 import { toast } from '../../stores/appStore';
 import { useScoring } from '../../stores/scoringStore';
@@ -26,8 +29,10 @@ import { ScoringPad, type PadAction } from './ScoringPad';
 import { CorrectionSheet } from './sheets/CorrectionSheet';
 import { ExtrasSheet, type ExtraKind } from './sheets/ExtrasSheet';
 import { MoreSheet } from './sheets/MoreSheet';
-import { PlayerPickSheet } from './sheets/PlayerPickSheet';
+import { NextPlayerSheet } from './sheets/NextPlayerSheet';
 import { ShotSheet } from './sheets/ShotSheet';
+import { SquadSheet } from './sheets/SquadSheet';
+import { batterPicker, bowlerPicker, choiceToRef, type PlayerChoice } from './playerOptions';
 import { StartInningsSheet } from './sheets/StartInningsSheet';
 import { WicketSheet } from './sheets/WicketSheet';
 
@@ -64,7 +69,7 @@ export function LiveScoringScreen({ navigation, route }: RootScreenProps<'LiveSc
   const { matchId } = route.params;
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { match, open, record, undo, redo, correct, busy, error, clearError, effects, loading } = useScoring();
+  const { match, open, record, undo, redo, correct, renamePlayer, busy, error, clearError, effects, loading } = useScoring();
   const recordShots = useSettings(s => s.recordShots);
   const motion = useMotion();
 
@@ -77,6 +82,7 @@ export function LiveScoringScreen({ navigation, route }: RootScreenProps<'LiveSc
   const correctRef = useRef<SheetRef>(null);
   const shotRef = useRef<SheetRef>(null);
   const superRef = useRef<SheetRef>(null);
+  const squadRef = useRef<SheetRef>(null);
   const [extraKind, setExtraKind] = useState<ExtraKind>('wide');
   const [wicketKind, setWicketKind] = useState<DeliveryKind>('legal');
   const [pendingRuns, setPendingRuns] = useState<number | null>(null);
@@ -133,6 +139,26 @@ export function LiveScoringScreen({ navigation, route }: RootScreenProps<'LiveSc
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [awaitingKey, busy]);
 
+  // A required sheet closes by itself once its choice is no longer needed (after an undo, for example).
+  const awaitingKind = state?.awaiting.kind;
+  useEffect(() => {
+    if (!awaitingKind) {
+      return;
+    }
+    if (awaitingKind !== 'newBatter') {
+      batterRef.current?.dismiss();
+    }
+    if (awaitingKind !== 'newBowler') {
+      bowlerRef.current?.dismiss();
+    }
+    if (awaitingKind !== 'startInnings') {
+      startRef.current?.dismiss();
+    }
+    if (awaitingKind !== 'superOverDecision') {
+      superRef.current?.dismiss();
+    }
+  }, [awaitingKind]);
+
   // Finished: go to the result screen after the final celebration.
   // Finished: go to the result. It only celebrates (sound, confetti) when the winning ball was
   // just recorded here, not when a completed match is reopened.
@@ -145,19 +171,19 @@ export function LiveScoringScreen({ navigation, route }: RootScreenProps<'LiveSc
   }, [state?.completed, matchId, navigation, justFinished]);
 
   const submit = useCallback(
-    async (e: MatchEvent) => {
-      return record(e);
+    async (e: MatchEvent, newPlayers?: NewPlayerRef[]) => {
+      return record(e, newPlayers);
     },
     [record],
   );
-  const deliver = useCallback((d: DeliveryPayload) => submit({ type: 'DELIVERY', ...d }), [submit]);
+  const deliver = useCallback((d: DeliveryPayload, newPlayers?: NewPlayerRef[]) => submit({ type: 'DELIVERY', ...d }, newPlayers), [submit]);
 
   const onPad = (a: PadAction) => {
     if (!state) {
       return;
     }
     if (a.type === 'undo') {
-      undo().then(ok => ok && toast('Undone', 'info'));
+      undo('ball').then(ok => ok && toast('Last ball undone', 'info'));
       return;
     }
     if (a.type === 'redo') {
@@ -220,28 +246,87 @@ export function LiveScoringScreen({ navigation, route }: RootScreenProps<'LiveSc
   const canRedo = match.redo.length > 0;
   const prompt =
     awaiting.kind === 'newBatter'
-      ? { label: 'Select next batter', open: () => batterRef.current?.present() }
+      ? { label: "Who's batting next?", open: () => batterRef.current?.present() }
       : awaiting.kind === 'newBowler'
-        ? { label: 'Select bowler for next over', open: () => bowlerRef.current?.present() }
+        ? { label: "Who's bowling next?", open: () => bowlerRef.current?.present() }
         : awaiting.kind === 'startInnings'
           ? { label: state.innings.length === 0 ? 'Choose openers to start' : 'Start next innings', open: () => startRef.current?.present() }
           : awaiting.kind === 'superOverDecision'
             ? { label: 'Scores level: super over?', open: () => superRef.current?.present() }
             : null;
 
-  const bowlerOptions = inn
-    ? bowlerEligibility(state, inn).map(b => {
-        const bw = inn.bowlers.find(x => x.playerId === b.playerId);
-        const figs = bw ? `${Math.floor(bw.legalBalls / state.setup.rules.ballsPerOver)}.${bw.legalBalls % state.setup.rules.ballsPerOver}-${bw.maidens}-${bw.runs}-${bw.wickets} · econ ${fixed(economy(bw.runs, bw.legalBalls, state.setup.rules.ballsPerOver))}` : 'Yet to bowl';
-        return { id: b.playerId, title: names[b.playerId] ?? b.playerId, subtitle: b.reason ?? figs, disabled: !b.eligible };
-      })
-    : [];
-  const batterOptions = inn
-    ? availableBatters(state, inn).map(id => {
-        const b = inn.batters.find(x => x.playerId === id);
-        return { id, title: names[id] ?? id, subtitle: b?.retiredHurt ? `Retired hurt on ${b.runs} (${b.balls}) · can return` : 'Yet to bat' };
-      })
-    : [];
+  const rosters = match.rosters;
+  const batterModel = inn && awaiting.kind === 'newBatter' ? batterPicker(state, inn, rosters[inn.battingTeamId] ?? [], names) : null;
+  const bowlerModel = inn && awaiting.kind === 'newBowler' ? bowlerPicker(state, inn, rosters[inn.bowlingTeamId] ?? [], names) : null;
+  const bpo = state.setup.rules.ballsPerOver;
+
+  // what just happened, shown at the top of the "who's next" sheets
+  const lastOut = inn?.fallOfWickets[inn.fallOfWickets.length - 1];
+  const outBatter = lastOut ? inn?.batters.find(b => b.playerId === lastOut.batterId) : undefined;
+  const retired = inn?.batters.find(b => b.retiredHurt && b.playerId !== inn.strikerId && b.playerId !== inn.nonStrikerId);
+  const batterContext = outBatter?.dismissal
+    ? `${names[outBatter.playerId] ?? 'Batter'} ${DISMISSAL_LABELS[outBatter.dismissal.type]?.toLowerCase() ?? 'out'} for ${outBatter.runs}${outBatter.runs === 0 ? ' (duck)' : ''} · ${inn!.runs}/${inn!.wickets}`
+    : retired
+      ? `${names[retired.playerId] ?? 'Batter'} retired hurt on ${retired.runs}`
+      : undefined;
+  const lastOver = inn ? inn.overs[inn.overs.length - 1] : undefined;
+  const overNumber = inn ? Math.floor(inn.legalBalls / bpo) + 1 : 1;
+  const bowlerContext = lastOver && lastOver.legalBalls === bpo ? `End of over ${lastOver.number + 1}: ${lastOver.runs} run${lastOver.runs === 1 ? '' : 's'}${lastOver.wickets ? `, ${lastOver.wickets} wicket${lastOver.wickets === 1 ? '' : 's'}` : ''}${lastOver.isMaiden ? ' · maiden' : ''}` : undefined;
+  const ruleText = [
+    state.setup.rules.maxOversPerBowler !== null && !inn?.isSuperOver ? `max ${state.setup.rules.maxOversPerBowler} overs each` : null,
+    state.setup.rules.consecutiveOvers ? 'consecutive overs allowed' : 'no consecutive overs',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const pickBatter = async (c: PlayerChoice) => {
+    if (!inn) {
+      return;
+    }
+    const r = choiceToRef(c, inn.battingTeamId, 'new:batter', 'batter');
+    if (await submit({ type: 'NEW_BATTER', batterId: r.id }, r.newPlayer ? [r.newPlayer] : [])) {
+      haptic('success');
+      batterRef.current?.dismiss();
+    }
+  };
+  const pickBowler = async (c: PlayerChoice) => {
+    if (!inn) {
+      return;
+    }
+    const r = choiceToRef(c, inn.bowlingTeamId, 'new:bowler', 'bowler');
+    if (await submit({ type: 'SET_BOWLER', bowlerId: r.id }, r.newPlayer ? [r.newPlayer] : [])) {
+      haptic('success');
+      bowlerRef.current?.dismiss();
+    }
+  };
+  const undoFromSheet = () => {
+    undo('ball').then(ok => ok && toast('Last ball undone', 'info'));
+  };
+  const nobodyWaiting = !!batterModel && !batterModel.options.some(o => o.section === 'match' && !o.disabled);
+  const endInningsAction = nobodyWaiting
+    ? {
+        label: 'No one else to bat? End the innings',
+        testID: 'sheet-batter-end',
+        onPress: () =>
+          confirmAlert('End the innings?', 'Use this when no more batters are available. You can undo it.', [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'End innings', style: 'destructive', onPress: () => submit({ type: 'END_INNINGS', reason: 'noBatters' }) },
+          ]),
+      }
+    : undefined;
+
+  // a batter or bowler choice can be changed until the next ball is bowled
+  const lastEvent = match.events[match.events.length - 1]?.event;
+  const changeSelection =
+    lastEvent && isPromptedSelection(lastEvent) && awaiting.kind === 'delivery'
+      ? {
+          label: lastEvent.type === 'NEW_BATTER' ? `Change incoming batter (${names[lastEvent.batterId] ?? 'player'})` : `Change this over's bowler (${names[lastEvent.bowlerId] ?? 'player'})`,
+          onPress: () => {
+            moreRef.current?.dismiss();
+            undo('event');
+          },
+        }
+      : null;
 
   return (
     <ScreenBackground source={images.scoring} dim={0.55} imageOpacity={1}>
@@ -249,7 +334,10 @@ export function LiveScoringScreen({ navigation, route }: RootScreenProps<'LiveSc
         title={match.record.title}
         subtitle={state.completed ? 'Result' : '● Live scoring'}
         onBack={() => navigation.navigate('Main', { screen: 'Home' })}
-        actions={[{ icon: 'list', label: 'Scorecard', onPress: () => navigation.navigate('Scorecard', { matchId }), testID: 'live-scorecard' }]}
+        actions={[
+          { icon: 'users', label: 'Squads', onPress: () => squadRef.current?.present(), testID: 'live-squads' },
+          { icon: 'list', label: 'Scorecard', onPress: () => navigation.navigate('Scorecard', { matchId }), testID: 'live-scorecard' },
+        ]}
       />
       <ScrollView style={styles.flex} contentContainerStyle={styles.top} showsVerticalScrollIndicator={false}>
         {inn ? (
@@ -280,48 +368,70 @@ export function LiveScoringScreen({ navigation, route }: RootScreenProps<'LiveSc
             </AppText>
           </View>
         ) : null}
-        <ScoringPad onAction={onPad} disabled={busy || state.completed} canUndo={canUndo} canRedo={canRedo} legByesAllowed={state.setup.rules.legByesAllowed} />
+        <ScoringPad onAction={onPad} disabled={busy || state.completed} locked={awaiting.kind !== 'delivery'} canUndo={canUndo} canRedo={canRedo} legByesAllowed={state.setup.rules.legByesAllowed} />
       </View>
 
       <CelebrationLayer effects={effects} names={names} />
 
-      <StartInningsSheet ref={startRef} state={state} teams={teams} names={names} onSubmit={async e => { if (await submit(e)) { startRef.current?.dismiss(); } }} />
-      <PlayerPickSheet
+      <StartInningsSheet
+        ref={startRef}
+        state={state}
+        teams={teams}
+        names={names}
+        rosters={rosters}
+        busy={busy}
+        onSubmit={async (e, newPlayers) => {
+          if (await submit(e, newPlayers)) {
+            haptic('success');
+            startRef.current?.dismiss();
+          }
+        }}
+      />
+      <NextPlayerSheet
         ref={batterRef}
-        title="Next batter"
-        subtitle={awaiting.kind === 'newBatter' ? `Coming in at the ${awaiting.end === 'striker' ? "striker's" : "non-striker's"} end` : undefined}
-        options={batterOptions}
-        required
+        title="Who's batting next?"
+        subtitle={awaiting.kind === 'newBatter' ? `Coming in at the ${awaiting.end === 'striker' ? "striker's" : "non-striker's"} end${awaiting.end === 'striker' ? ' (on strike)' : ''}` : undefined}
+        context={batterContext}
+        model={batterModel}
+        color={inn ? teams[inn.battingTeamId]?.color ?? colors.primary : colors.primary}
+        busy={busy}
+        onPick={pickBatter}
+        onUndo={canUndo ? undoFromSheet : undefined}
+        secondary={endInningsAction}
         testID="sheet-batter"
-        onPick={async id => {
-          if (await submit({ type: 'NEW_BATTER', batterId: id })) {
-            batterRef.current?.dismiss();
-          }
-        }}
       />
-      <PlayerPickSheet
+      <NextPlayerSheet
         ref={bowlerRef}
-        title="Next over"
-        subtitle={inn ? `Over ${Math.floor(inn.legalBalls / state.setup.rules.ballsPerOver) + 1} · choose the bowler` : undefined}
-        options={bowlerOptions}
-        required
+        title="Who's bowling next?"
+        subtitle={`Over ${overNumber}${ruleText ? ` · ${ruleText}` : ''}`}
+        context={bowlerContext}
+        model={bowlerModel}
+        color={inn ? teams[inn.bowlingTeamId]?.color ?? colors.primary : colors.primary}
+        busy={busy}
+        onPick={pickBowler}
+        onUndo={canUndo ? undoFromSheet : undefined}
         testID="sheet-bowler"
-        onPick={async id => {
-          if (await submit({ type: 'SET_BOWLER', bowlerId: id })) {
-            bowlerRef.current?.dismiss();
-          }
-        }}
       />
+      <SquadSheet ref={squadRef} state={state} teams={teams} names={names} busy={busy} onRename={async (id, name) => {
+        const ok = await renamePlayer(id, name);
+        if (ok) {
+          haptic('success');
+          toast('Name corrected', 'success');
+        }
+        return ok;
+      }} />
       {inn ? (
         <WicketSheet
           ref={wicketRef}
           state={state}
           inn={inn}
           names={names}
+          rosters={rosters}
+          teams={teams}
           kind={wicketKind}
-          onSubmit={async d => {
+          onSubmit={async (d, newPlayers) => {
             wicketRef.current?.dismiss();
-            await deliver(d);
+            await deliver(d, newPlayers);
           }}
         />
       ) : null}
@@ -346,9 +456,15 @@ export function LiveScoringScreen({ navigation, route }: RootScreenProps<'LiveSc
         inn={inn}
         teams={teams}
         names={names}
-        onEvent={async e => {
+        rosters={rosters}
+        changeSelection={changeSelection}
+        onSquads={() => {
           moreRef.current?.dismiss();
-          await submit(e);
+          setTimeout(() => squadRef.current?.present(), 250);
+        }}
+        onEvent={async (e, newPlayers) => {
+          moreRef.current?.dismiss();
+          await submit(e, newPlayers);
         }}
         onDelivery={async d => {
           moreRef.current?.dismiss();

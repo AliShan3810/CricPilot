@@ -1,5 +1,5 @@
 import { newId, num, numOrNull, str, strOrNull, type Row, type SqlExecutor } from '../db/driver';
-import type { Player, PlayerRole } from '../models';
+import type { Player, PlayerRole, RosterPlayer } from '../models';
 import { optionalJersey, requireName, ValidationError } from '../../core/utils/validation';
 
 export interface PlayerInput {
@@ -56,6 +56,34 @@ export const playerRepository = {
       ? await db.execute(`SELECT * FROM players WHERE team_id = ? ORDER BY name COLLATE NOCASE`, [teamId])
       : await db.execute(`SELECT * FROM players ORDER BY name COLLATE NOCASE`);
     return rows.map(toPlayer);
+  },
+
+  /**
+   * A team's players with how often and how recently they played, most recent first, then by name.
+   * Feeds the "recently used" section of the player pickers.
+   */
+  async roster(db: SqlExecutor, teamId: string): Promise<RosterPlayer[]> {
+    const { rows } = await db.execute(
+      `SELECT p.*, COUNT(mp.match_id) AS matches, MAX(m.created_at) AS last_played
+       FROM players p
+       LEFT JOIN match_players mp ON mp.player_id = p.id
+       LEFT JOIN matches m ON m.id = mp.match_id
+       WHERE p.team_id = ?
+       GROUP BY p.id
+       ORDER BY (MAX(m.created_at) IS NULL), MAX(m.created_at) DESC, p.name COLLATE NOCASE`,
+      [teamId],
+    );
+    return rows.map(r => ({ ...toPlayer(r), matches: num(r.matches), lastPlayedAt: numOrNull(r.last_played) }));
+  },
+
+  /** Corrects a player's name. Ids never change, so recorded statistics are unaffected. */
+  async rename(db: SqlExecutor, id: string, name: string): Promise<void> {
+    const v = requireName('playerName', name, { min: 2, max: 40 });
+    const { rows } = await db.execute(`SELECT id FROM players WHERE id = ?`, [id]);
+    if (rows.length === 0) {
+      throw new ValidationError('player', 'That player no longer exists.');
+    }
+    await db.execute(`UPDATE players SET name = ?, updated_at = ? WHERE id = ?`, [v, Date.now(), id]);
   },
 
   async get(db: SqlExecutor, id: string): Promise<Player | null> {

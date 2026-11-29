@@ -1,4 +1,4 @@
-import type { MatchEvent, MatchFormat, MatchRules } from '../core/engine/types';
+import type { MatchEvent, MatchFormat, MatchRules, SquadMode } from '../core/engine/types';
 import type { FixtureStage, TournamentFormat } from '../core/tournament/tournament';
 
 export type PlayerRole = 'batter' | 'bowler' | 'allRounder' | 'wicketKeeper';
@@ -63,6 +63,8 @@ export interface MatchRecord {
   tossWinnerId: string | null;
   tossDecision: 'bat' | 'bowl' | null;
   status: MatchStatus;
+  /** 'open' squads grow as players appear; 'fixed' for matches created before dynamic squads */
+  squadMode: SquadMode;
   tournamentId: string | null;
   fixtureId: string | null;
   summary: MatchSummary | null;
@@ -80,6 +82,14 @@ export interface MatchPlayer {
   battingOrder: number;
   isCaptain: boolean;
   isKeeper: boolean;
+  /** true = picked before play; false = joined the match during play */
+  inSetup: boolean;
+}
+
+/** A team player with their match history, for the "who's next" pickers. */
+export interface RosterPlayer extends Player {
+  matches: number;
+  lastPlayedAt: number | null;
 }
 
 export interface StoredEvent {

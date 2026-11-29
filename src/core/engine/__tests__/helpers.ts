@@ -56,7 +56,12 @@ export class Scorer {
   push(...e: MatchEvent[]): this {
     for (const ev of e) {
       this.events.push(ev);
-      replay(this.setup, this.events); // throws immediately if invalid
+      try {
+        replay(this.setup, this.events); // throws immediately if invalid
+      } catch (err) {
+        this.events.pop(); // a rejected event is not kept, as in the app
+        throw err;
+      }
     }
     return this;
   }

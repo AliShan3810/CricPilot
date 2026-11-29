@@ -124,12 +124,10 @@ export const teamService = {
     const db = await getDb();
     return computeHeadToHead(aId, bId, await matchRepository.list(db, { teamId: aId, status: ['completed'] }));
   },
-  /** Creates a temporary team and its players in one transaction (for quick matches). */
+  /** Creates a temporary team and any players listed (none is fine) in one transaction (for quick matches). */
   async createQuick(input: QuickTeamInput): Promise<{ team: Team; players: Player[] }> {
     const names = input.playerNames.map(n => n.replace(/\s+/g, ' ').trim()).filter(Boolean);
-    if (names.length < 2) {
-      throw new ValidationError('players', 'Add at least 2 players.');
-    }
+    // players are optional: they can be added during the match as they come in to bat or bowl
     if (names.length > 11) {
       throw new ValidationError('players', 'A team can have at most 11 players.');
     }

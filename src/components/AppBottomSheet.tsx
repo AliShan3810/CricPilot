@@ -77,6 +77,10 @@ export const AppBottomSheet = forwardRef<SheetRef, Props>(
         enablePanDownToClose={!required}
         backdropComponent={backdrop}
         onDismiss={onDismiss}
+        // name fields in sheets (player pickers): lift the sheet with the keyboard and restore it after
+        keyboardBehavior="interactive"
+        keyboardBlurBehavior="restore"
+        android_keyboardInputMode="adjustResize"
         animationConfigs={m === 'off' ? { duration: 1 } : undefined}
         backgroundStyle={{
           backgroundColor: colors.card,

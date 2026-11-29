@@ -133,7 +133,7 @@ export function TossScreen({ navigation, route }: RootScreenProps<'Toss'>) {
       <SplitColors a={a.color} b={b.color} opacity={0.3} />
       <AppHeader title="The toss" subtitle={match.record.title} />
       <View style={styles.flowWrap}>
-        <FlowSteps current={3} />
+        <FlowSteps current={2} />
       </View>
       <ScrollView ref={scrollRef} contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + spacing.xl }]}>
         <TeamVersus a={a} b={b} size={64} compact introKey={matchId} />

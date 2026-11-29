@@ -102,9 +102,10 @@ export function validateRules(r: MatchRules): RuleIssue[] {
 /** Wickets that end the innings. */
 export function maxWicketsFor(rules: MatchRules, players: number, isSuperOver: boolean): number {
   if (isSuperOver) {
-    return Math.min(2, Math.max(1, players - 1));
+    return Math.min(2, Math.max(1, rules.singleBatter ? players : players - 1));
   }
-  return rules.lastManStands ? players : players - 1;
+  // with one batter at a time (or last man stands) every player bats before the side is all out
+  return rules.lastManStands || rules.singleBatter ? players : players - 1;
 }
 
 export const BOWLER_CREDITED: ReadonlySet<DeliveryDismissalType> = new Set([

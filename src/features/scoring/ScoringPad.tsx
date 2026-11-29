@@ -20,6 +20,8 @@ export type PadAction =
 interface Props {
   onAction: (a: PadAction) => void;
   disabled: boolean;
+  /** a batter or bowler must be chosen first: scoring keys are locked, undo / redo / more stay usable */
+  locked?: boolean;
   canUndo: boolean;
   canRedo: boolean;
   legByesAllowed: boolean;
@@ -31,23 +33,28 @@ type Haptic = 'run' | 'boundary' | 'six' | 'wicket' | 'select';
  * Scoring keypad for one-handed use in sunlight: quick extras on top, boundaries and the
  * wicket in the middle, 0–3 nearest the thumb, then undo / more / redo.
  */
-export function ScoringPad({ onAction, disabled, canUndo, canRedo, legByesAllowed }: Props) {
+const ALWAYS_ON: ReadonlyArray<PadAction['type']> = ['undo', 'redo', 'more'];
+
+export function ScoringPad({ onAction, disabled, locked, canUndo, canRedo, legByesAllowed }: Props) {
   const { colors } = useTheme();
 
   const key = (
     label: string,
     action: PadAction,
     o: { testID: string; a11y: string; sub?: string; grad?: [string, string]; bg?: string; fg?: string; haptic?: Haptic; flex?: number; size?: number },
-  ) => (
+  ) => {
+    const off = disabled || (!!locked && !ALWAYS_ON.includes(action.type));
+    return (
     <PressableScale
       key={o.testID}
       testID={o.testID}
       accessibilityLabel={o.a11y}
-      disabled={disabled}
+      accessibilityState={{ disabled: off }}
+      disabled={off}
       hapticKind={o.haptic ?? 'run'}
       scaleTo={0.9}
       onPress={() => onAction(action)}
-      style={[styles.key, { flex: o.flex ?? 1, backgroundColor: o.bg ?? colors.card, borderColor: o.grad ? withAlpha('#FFFFFF', 0.18) : colors.border }]}>
+      style={[styles.key, off && !disabled ? styles.locked : null, { flex: o.flex ?? 1, backgroundColor: o.bg ?? colors.card, borderColor: o.grad ? withAlpha('#FFFFFF', 0.18) : colors.border }]}>
       {o.grad ? <Gradient colors={o.grad} direction="diagonal" style={styles.keyGrad} /> : null}
       <AppText allowFontScaling={false} style={[styles.keyText, { fontSize: o.size ?? 36 }]} color={o.fg ?? colors.text}>
         {label}
@@ -58,18 +65,20 @@ export function ScoringPad({ onAction, disabled, canUndo, canRedo, legByesAllowe
         </AppText>
       ) : null}
     </PressableScale>
-  );
+    );
+  };
 
   const extra = (label: string, sub: string, action: PadAction, testID: string, a11y: string) => (
     <PressableScale
       key={testID}
       testID={testID}
       accessibilityLabel={a11y}
-      disabled={disabled}
+      accessibilityState={{ disabled: disabled || !!locked }}
+      disabled={disabled || !!locked}
       hapticKind="select"
       scaleTo={0.93}
       onPress={() => onAction(action)}
-      style={[styles.extra, { backgroundColor: withAlpha(colors.extra, 0.16), borderColor: withAlpha(colors.extra, 0.55) }]}>
+      style={[styles.extra, locked && !disabled ? styles.locked : null, { backgroundColor: withAlpha(colors.extra, 0.16), borderColor: withAlpha(colors.extra, 0.55) }]}>
       <AppText allowFontScaling={false} style={styles.extraText} color={colors.extra}>
         {label}
       </AppText>
@@ -123,6 +132,7 @@ export function ScoringPad({ onAction, disabled, canUndo, canRedo, legByesAllowe
 }
 
 const styles = StyleSheet.create({
+  locked: { opacity: 0.38 },
   pad: { gap: spacing.xs },
   row: { flexDirection: 'row', gap: spacing.xs },
   key: { height: 70, borderRadius: radius.key, alignItems: 'center', justifyContent: 'center', borderWidth: 1, overflow: 'hidden' },

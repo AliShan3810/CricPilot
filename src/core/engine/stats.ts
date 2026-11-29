@@ -1,3 +1,4 @@
+import { squadOf } from './engine';
 import type { MatchState } from './types';
 
 /** Per-player stats for one match, built from the replayed state. Super overs are excluded (standard practice). */
@@ -71,7 +72,8 @@ export function playerMatchStats(state: MatchState): PlayerMatchStats[] {
     }
     return s;
   };
-  for (const team of [state.setup.teamA, state.setup.teamB]) {
+  // live squads: with open squads these are the players who actually appeared in the match
+  for (const team of [squadOf(state, state.setup.teamA.id), squadOf(state, state.setup.teamB.id)]) {
     for (const p of team.playerIds) {
       get(p, team.id);
     }

@@ -51,17 +51,37 @@ name: Extras, a wicket with new batter, undo and redo
 - assertVisible:
     id: score-wickets
     text: "1"
-# the wicket fell on the 6th legal ball: the engine asks for the batter first, then the bowler
+# the wicket fell on the 6th legal ball: "Who's batting next?" first, then "Who's bowling next?"
 - extendedWaitUntil:
     visible:
       id: sheet-batter
     timeout: 6000
+# scoring keys are locked while a choice is pending
+- assertVisible:
+    id: key-1
+    enabled: false
 - tapOn:
     id: "pick-Chand Mir"
 - extendedWaitUntil:
     visible:
       id: sheet-bowler
     timeout: 6000
+# the bowler of the over just finished cannot bowl the next one
+- assertVisible:
+    id: "pick-Danish Ali"
+    enabled: false
 - tapOn:
     id: "pick-Ehsan Shah"
+- assertVisible: "Chand Mir.*"
+# one undo takes back the wicket ball together with both choices; redo brings them back
+- tapOn:
+    id: key-undo
+- assertVisible:
+    id: score-wickets
+    text: "0"
+- tapOn:
+    id: key-redo
+- assertVisible:
+    id: score-wickets
+    text: "1"
 - assertVisible: "Chand Mir.*"

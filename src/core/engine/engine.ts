@@ -33,7 +33,12 @@ export function formatOvers(legalBalls: number, ballsPerOver: number): string {
   return `${Math.floor(legalBalls / ballsPerOver)}.${legalBalls % ballsPerOver}`;
 }
 
+/** The team's live squad (setup squad plus anyone who joined during play). */
 export function squadOf(state: MatchState, teamId: string): TeamSquad {
+  const squad = state.squads?.[teamId];
+  if (squad) {
+    return squad;
+  }
   if (state.setup.teamA.id === teamId) {
     return state.setup.teamA;
   }
@@ -41,6 +46,60 @@ export function squadOf(state: MatchState, teamId: string): TeamSquad {
     return state.setup.teamB;
   }
   return fail('UNKNOWN_TEAM', 'That team is not part of this match.');
+}
+
+export function isOpenSquad(state: MatchState): boolean {
+  return state.setup.squadMode === 'open';
+}
+
+/** The most players a team may use in this match. */
+export function squadLimit(state: MatchState): number {
+  return state.setup.rules.playersPerSide;
+}
+
+/** True when a brand-new player may still join the team (open squads below the size limit). */
+export function canAddPlayer(state: MatchState, teamId: string): boolean {
+  return isOpenSquad(state) && squadOf(state, teamId).playerIds.length < squadLimit(state);
+}
+
+/** The team a player is playing for in this match, or null if they have not appeared yet. */
+export function teamOfPlayer(state: MatchState, playerId: string): string | null {
+  for (const id of [state.setup.teamA.id, state.setup.teamB.id]) {
+    if (squadOf(state, id).playerIds.includes(playerId)) {
+      return id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Makes sure a player named by an event belongs to the team. With open squads an unknown player
+ * joins the team; with fixed squads (or a full squad) the event is rejected.
+ */
+function admit(state: MatchState, teamId: string, playerId: string, code: string, notInTeam: string): void {
+  const squad = squadOf(state, teamId);
+  if (squad.playerIds.includes(playerId)) {
+    return;
+  }
+  if (!isOpenSquad(state) || typeof playerId !== 'string' || playerId.length === 0) {
+    fail(code, notInTeam);
+  }
+  if (teamOfPlayer(state, playerId) !== null) {
+    fail('PLAYER_IN_OTHER_TEAM', 'That player is already playing for the other side.');
+  }
+  if (squad.playerIds.length >= squadLimit(state)) {
+    fail('SQUAD_FULL', `${squad.name} already has ${squadLimit(state)} players, the most this match allows. Choose one of them.`);
+  }
+  squad.playerIds.push(playerId);
+}
+
+/** Whether another batter can still come in: someone waiting, or room for a new player. */
+function hasIncoming(state: MatchState, inn: InningsState): boolean {
+  return availableBatters(state, inn).length > 0 || canAddPlayer(state, inn.battingTeamId);
+}
+
+function isSingleBatter(state: MatchState): boolean {
+  return !!state.setup.rules.singleBatter;
 }
 
 export function otherTeamId(state: MatchState, teamId: string): string {
@@ -130,9 +189,9 @@ export function bowlerEligibility(
   midOver = false,
 ): Array<{ playerId: string; eligible: boolean; reason: string | null }> {
   const squad = squadOf(state, inn.bowlingTeamId);
-  const { maxOversPerBowler } = state.setup.rules;
+  const { maxOversPerBowler, consecutiveOvers } = state.setup.rules;
   return squad.playerIds.map(playerId => {
-    if (inn.lastOverBowlerId === playerId) {
+    if (inn.lastOverBowlerId === playerId && !consecutiveOvers) {
       return { playerId, eligible: false, reason: 'Bowled the previous over' };
     }
     if (midOver && inn.currentBowlerId === playerId) {
@@ -172,8 +231,10 @@ export function createInitialState(setup: MatchSetup): MatchState {
     const loser = setup.tossWinnerId === setup.teamA.id ? setup.teamB.id : setup.teamA.id;
     options = [winnerBats ? setup.tossWinnerId : loser];
   }
+  const copy = (t: TeamSquad): TeamSquad => ({ ...t, playerIds: [...t.playerIds] });
   return {
     setup,
+    squads: { [setup.teamA.id]: copy(setup.teamA), [setup.teamB.id]: copy(setup.teamB) },
     innings: [],
     currentInningsIndex: -1,
     awaiting: { kind: 'startInnings', battingTeamOptions: options, reason: 'first' },
@@ -193,13 +254,13 @@ export function createInitialState(setup: MatchSetup): MatchState {
 type InternalState = MatchState;
 
 function isSoloBatting(state: MatchState, inn: InningsState): boolean {
-  return (
-    state.setup.rules.lastManStands &&
-    !inn.isSuperOver &&
-    inn.nonStrikerId === null &&
-    inn.strikerId !== null &&
-    availableBatters(state, inn).length === 0
-  );
+  if (inn.nonStrikerId !== null || inn.strikerId === null) {
+    return false;
+  }
+  if (isSingleBatter(state)) {
+    return true;
+  }
+  return state.setup.rules.lastManStands && !inn.isSuperOver && !hasIncoming(state, inn);
 }
 
 function refreshAwaiting(state: InternalState): void {
@@ -426,11 +487,10 @@ function checkInningsEnd(state: InternalState, inn: InningsState): boolean {
   }
   const noOneLeft = inn.strikerId === null && inn.nonStrikerId === null;
   const vacancy = inn.strikerId === null || inn.nonStrikerId === null;
-  if (
-    inn.wickets >= inn.maxWickets ||
-    noOneLeft ||
-    (vacancy && availableBatters(state, inn).length === 0 && !canBatSolo(state, inn))
-  ) {
+  const allOut = isSingleBatter(state)
+    ? inn.wickets >= inn.maxWickets || (inn.strikerId === null && !hasIncoming(state, inn))
+    : inn.wickets >= inn.maxWickets || noOneLeft || (vacancy && !hasIncoming(state, inn) && !canBatSolo(state, inn));
+  if (allOut) {
     completeInnings(state, inn, 'allOut');
     return true;
   }
@@ -442,6 +502,9 @@ function checkInningsEnd(state: InternalState, inn: InningsState): boolean {
 }
 
 function canBatSolo(state: MatchState, inn: InningsState): boolean {
+  if (isSingleBatter(state)) {
+    return inn.strikerId !== null || inn.nonStrikerId !== null;
+  }
   return (
     state.setup.rules.lastManStands &&
     !inn.isSuperOver &&
@@ -453,7 +516,7 @@ function canBatSolo(state: MatchState, inn: InningsState): boolean {
 function normaliseSolo(state: MatchState, inn: InningsState): void {
   if (
     canBatSolo(state, inn) &&
-    availableBatters(state, inn).length === 0 &&
+    (isSingleBatter(state) || !hasIncoming(state, inn)) &&
     inn.strikerId === null &&
     inn.nonStrikerId !== null
   ) {
@@ -499,25 +562,30 @@ function handleStartInnings(state: InternalState, e: Extract<MatchEvent, { type:
   const { rules } = state.setup;
   const battingSquad = squadOf(state, e.battingTeamId);
   const bowlingTeamId = otherTeamId(state, e.battingTeamId);
-  const bowlingSquad = squadOf(state, bowlingTeamId);
-  if (!battingSquad.playerIds.includes(e.strikerId)) {
-    fail('INVALID_BATTER', 'The striker is not in the batting side.');
+  if (squadOf(state, bowlingTeamId).playerIds.includes(e.strikerId)) {
+    fail('INVALID_BATTER', 'The striker is playing for the fielding side.');
   }
+  admit(state, e.battingTeamId, e.strikerId, 'INVALID_BATTER', 'The striker is not in the batting side.');
   if (e.nonStrikerId === null) {
-    if (battingSquad.playerIds.length > 1) {
+    if (!isSingleBatter(state) && (isOpenSquad(state) || battingSquad.playerIds.length > 1)) {
       fail('INVALID_BATTER', 'Choose a non-striker.');
     }
   } else {
-    if (!battingSquad.playerIds.includes(e.nonStrikerId)) {
-      fail('INVALID_BATTER', 'The non-striker is not in the batting side.');
+    if (isSingleBatter(state)) {
+      fail('INVALID_BATTER', 'Only one batter bats at a time in this match.');
     }
     if (e.nonStrikerId === e.strikerId) {
       fail('INVALID_BATTER', 'Striker and non-striker must be different players.');
     }
+    if (squadOf(state, bowlingTeamId).playerIds.includes(e.nonStrikerId)) {
+      fail('INVALID_BATTER', 'The non-striker is playing for the fielding side.');
+    }
+    admit(state, e.battingTeamId, e.nonStrikerId, 'INVALID_BATTER', 'The non-striker is not in the batting side.');
   }
-  if (!bowlingSquad.playerIds.includes(e.bowlerId)) {
-    fail('INVALID_BOWLER', 'The bowler is not in the fielding side.');
+  if (battingSquad.playerIds.includes(e.bowlerId)) {
+    fail('INVALID_BOWLER', 'The bowler is playing for the batting side.');
   }
+  admit(state, bowlingTeamId, e.bowlerId, 'INVALID_BOWLER', 'The bowler is not in the fielding side.');
 
   const isSuperOver = aw.reason === 'superOver';
   const index = state.innings.length;
@@ -566,7 +634,8 @@ function handleStartInnings(state: InternalState, e: Extract<MatchEvent, { type:
     endReason: null,
     target,
     maxOvers,
-    maxWickets: maxWicketsFor(rules, battingSquad.playerIds.length, isSuperOver),
+    // open squads may still grow, so the wickets that end the innings follow the team size
+    maxWickets: maxWicketsFor(rules, isOpenSquad(state) ? squadLimit(state) : battingSquad.playerIds.length, isSuperOver),
     declared: false,
     followOn:
       rules.inningsPerSide === 2 && main.length === 2 && e.battingTeamId === main[1].battingTeamId,
@@ -683,7 +752,12 @@ export function validateDelivery(state: MatchState, d: DeliveryPayload): void {
   if (w.fielderId) {
     const bowling = squadOf(state, inn.bowlingTeamId);
     if (!bowling.playerIds.includes(w.fielderId)) {
-      fail('INVALID_FIELDER', 'The fielder is not in the fielding side.');
+      if (!isOpenSquad(state) || squadOf(state, inn.battingTeamId).playerIds.includes(w.fielderId)) {
+        fail('INVALID_FIELDER', 'The fielder is not in the fielding side.');
+      }
+      if (!canAddPlayer(state, inn.bowlingTeamId)) {
+        fail('SQUAD_FULL', `${bowling.name} already has ${squadLimit(state)} players. Choose one of them as the fielder.`);
+      }
     }
   }
   if (w.type === 'stumped' && d.kind === 'noBall') {
@@ -693,6 +767,9 @@ export function validateDelivery(state: MatchState, d: DeliveryPayload): void {
 
 function handleDelivery(state: InternalState, d: DeliveryPayload, eventIndex: number): void {
   validateDelivery(state, d);
+  if (d.wicket?.fielderId) {
+    admit(state, activeInnings(state).bowlingTeamId, d.wicket.fielderId, 'INVALID_FIELDER', 'The fielder is not in the fielding side.');
+  }
   const { rules } = state.setup;
   const bpo = rules.ballsPerOver;
   const inn = activeInnings(state);
@@ -899,7 +976,7 @@ function handleDelivery(state: InternalState, d: DeliveryPayload, eventIndex: nu
   }
 
   // A new partnership starts automatically when last man stands begins
-  if (d.wicket && canBatSolo(state, inn) && availableBatters(state, inn).length === 0 && inn.wickets < inn.maxWickets) {
+  if (d.wicket && !isSingleBatter(state) && canBatSolo(state, inn) && !hasIncoming(state, inn) && inn.wickets < inn.maxWickets) {
     normaliseSolo(state, inn);
     startPartnership(inn, inn.strikerId!, null);
   }
@@ -931,6 +1008,10 @@ function handleSetBowler(state: InternalState, e: Extract<MatchEvent, { type: 'S
   } else if (state.awaiting.kind !== 'newBowler') {
     fail('NOT_AWAITING_BOWLER', 'A new bowler is not needed now.');
   }
+  if (squadOf(state, inn.battingTeamId).playerIds.includes(e.bowlerId)) {
+    fail('INVALID_BOWLER', 'That player is batting for the other side.');
+  }
+  admit(state, inn.bowlingTeamId, e.bowlerId, 'INVALID_BOWLER', 'The bowler is not in the fielding side.');
   const eligibility = bowlerEligibility(state, inn, !!e.midOver).find(x => x.playerId === e.bowlerId);
   if (!eligibility) {
     fail('INVALID_BOWLER', 'The bowler is not in the fielding side.');
@@ -948,8 +1029,13 @@ function handleNewBatter(state: InternalState, e: Extract<MatchEvent, { type: 'N
   if (state.awaiting.kind !== 'newBatter') {
     fail('NOT_AWAITING_BATTER', 'No batter is needed now.');
   }
+  if (squadOf(state, inn.bowlingTeamId).playerIds.includes(e.batterId)) {
+    fail('INVALID_BATTER', 'That player is fielding for the other side.');
+  }
+  admit(state, inn.battingTeamId, e.batterId, 'INVALID_BATTER', 'That player cannot bat now.');
   if (!availableBatters(state, inn).includes(e.batterId)) {
-    fail('INVALID_BATTER', 'That player cannot bat now.');
+    const b = batterOf(inn, e.batterId);
+    fail('INVALID_BATTER', atCrease(inn, e.batterId) ? 'That batter is already at the crease.' : b?.dismissal ? 'That batter is already out.' : 'That player cannot bat now.');
   }
   const end = e.atEnd ?? state.awaiting.end;
   if ((end === 'striker' && inn.strikerId !== null) || (end === 'nonStriker' && inn.nonStrikerId !== null)) {
@@ -969,6 +1055,9 @@ function handleNewBatter(state: InternalState, e: Extract<MatchEvent, { type: 'N
     last.batter2Id = e.batterId;
   } else if (partner) {
     startPartnership(inn, partner, e.batterId);
+  } else {
+    // single-batter rules, or a lone batter who retired: the new batter starts a solo stand
+    startPartnership(inn, e.batterId, null);
   }
 }
 
@@ -982,6 +1071,10 @@ function handleNonDeliveryDismissal(
     if (state.awaiting.kind !== 'newBatter') {
       fail('INVALID_DISMISSAL', 'A batter can only be timed out while the next batter is due.');
     }
+    if (squadOf(state, inn.bowlingTeamId).playerIds.includes(e.batterId)) {
+      fail('INVALID_DISMISSAL', 'That player is fielding for the other side.');
+    }
+    admit(state, inn.battingTeamId, e.batterId, 'INVALID_DISMISSAL', 'That player is not the incoming batter.');
     if (!availableBatters(state, inn).includes(e.batterId) || batterOf(inn, e.batterId)) {
       fail('INVALID_DISMISSAL', 'That player is not the incoming batter.');
     }
@@ -1039,7 +1132,7 @@ function handleNonDeliveryDismissal(
   if (checkInningsEnd(state, inn)) {
     return;
   }
-  if (canBatSolo(state, inn) && availableBatters(state, inn).length === 0) {
+  if (!isSingleBatter(state) && canBatSolo(state, inn) && !hasIncoming(state, inn)) {
     normaliseSolo(state, inn);
     startPartnership(inn, inn.strikerId!, null);
   }

@@ -21,10 +21,33 @@ can be changed per match. Every rule listed here has a unit test in
 | `followOnMargin` | lead needed to enforce the follow-on | – | – | – | 200 | user |
 | `lbwAllowed` | LBW dismissals allowed | yes | yes | yes | yes | user |
 | `legByesAllowed` | leg byes allowed | yes | yes | yes | yes | user |
+| `singleBatter` | street rule: one batter at a time, always on strike | no | no | no | no | user |
+| `consecutiveOvers` | the same bowler may bowl consecutive overs | no | no | no | no | user |
+
+`singleBatter` and `consecutiveOvers` are optional in stored JSON; absent means `false`, so
+older matches and tournaments replay unchanged.
 
 **Ball type presets.** *Hard ball* uses the Laws as written. *Tape ball* (local
 street/club cricket) defaults to: no LBW, no leg byes, free hit on every no-ball,
 and last-man-stands available. Each of these can still be changed one by one.
+
+## 1a. Squads (fixed and open)
+
+`MatchSetup.squadMode` decides how players belong to a match.
+
+* **`open`** (every match created since dynamic squads): the setup squads are only the players
+  picked before play, possibly none. A player joins their team the first time an event names
+  them: an opener or opening bowler in `START_INNINGS`, the batter in `NEW_BATTER`, the bowler in
+  `SET_BOWLER`, a fielder in a `DELIVERY` wicket, or a timed-out batter. The live squads are part
+  of the replayed state (`state.squads`, read with `squadOf`), so **undo removes a player who
+  joined through the undone event**, and redo brings them back.
+  * A team can never have more than `playersPerSide` players (`SQUAD_FULL`).
+  * A player already playing for the other side is rejected (`PLAYER_IN_OTHER_TEAM`).
+  * The wickets that end an innings come from `playersPerSide` (the side may still grow), not
+    from how many players have appeared so far. If fewer players turn up, end the innings
+    with `END_INNINGS` ("No one else to bat?" in the next-batter sheet).
+* **`fixed`** (matches created earlier): the setup squads are the whole team and the wickets
+  that end an innings come from the squad size, exactly as before.
 
 ## 2. Events
 
@@ -109,7 +132,7 @@ A `DELIVERY` stores `kind` (`legal` | `wide` | `noBall`), `batRuns`, `byes`,
 
 ## 5. Overs and bowlers
 * Over `n.b` shows completed overs and legal balls in the current over.
-* A bowler cannot bowl two overs in a row (Law 17.8).
+* A bowler cannot bowl two overs in a row (Law 17.8), unless `consecutiveOvers` is on.
 * `maxOversPerBowler` is enforced when the next bowler is chosen.
 * **Maiden:** a complete over by one bowler in which that bowler concedes 0 runs (byes and leg byes do not count against the bowler).
 * A bowler can be replaced mid-over (`SET_BOWLER` with `midOver: true`). Each bowler is credited with their own balls, and the replacement cannot be the bowler of the previous over.
@@ -124,6 +147,19 @@ An innings ends when one of these happens:
 
 With last man stands on, a single remaining batter bats alone: there is no
 non-striker, the strike never changes, and run outs are only possible at the striker's end.
+
+**Single batter** (`singleBatter`, street cricket): every innings is batted one batter at a
+time. `START_INNINGS` has `nonStrikerId: null`, the batter always faces, odd runs and the end of
+an over never change the strike, and each wicket calls for the next batter at the striker's end.
+All `playersPerSide` players bat, so the side is all out after `playersPerSide` wickets (super
+over: 2).
+
+**Next batter's end.** After a wicket the incoming batter takes the end the engine leaves
+empty: caught → striker's end (Law 18.11); run out / obstructing → the end where the wicket was
+broken, after counting completed runs; other dismissals → the dismissed striker's end. If the
+wicket fell on the last ball of an over, the usual end-of-over change is applied first, so the
+new batter starts at the non-striker's end and the survivor faces the next over. No batter is
+asked for when the wicket ends the innings or the match.
 
 ## 7. Targets and results
 * **Limited overs:** target = first-innings total + 1, unless `REVISE_TARGET` sets it.
@@ -149,8 +185,13 @@ non-striker, the strike never changes, and run outs are only possible at the str
 * **Points:** win 2, tie / no result 1, loss 0 (configurable per tournament).
 
 ## 9. Undo, redo and corrections
-* **Undo** marks the last active event as undone and pushes it onto the redo stack.
-* **Redo** re-applies the most recent undone event, if it still passes validation.
+* **Undo** (one tap) takes the match back to before the last ball: it marks the last ball (or
+  non-delivery dismissal) undone **together with the batter and bowler selections it prompted**
+  (`NEW_BATTER`, and `SET_BOWLER` for a new over). A mid-over bowler change is its own action.
+* **Change a selection:** while no ball has been bowled since a batter or bowler was chosen,
+  "Change incoming batter / this over's bowler" undoes only that choice and asks again.
+* **Redo** re-applies the next undone event and then the selections that followed it, as long as
+  each still passes validation.
 * Recording a new event **clears** the redo stack.
 * **Historical correction** edits a past `DELIVERY` (runs, extras, wicket, shot). The full log
   is replayed; if any later event is no longer valid (for example, the corrected ball now ends

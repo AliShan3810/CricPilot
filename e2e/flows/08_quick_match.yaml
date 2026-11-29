@@ -13,8 +13,7 @@ name: Quick match with temporary teams (no saved teams needed)
 - inputText: "Street Kings"
 - pressKey: Enter
 - waitForAnimationToEnd
-- tapOn:
-    id: quick-fill-a
+# team names only: no players are registered before the match
 - tapOn:
     id: quick-create-a
 - tapOn:
@@ -26,8 +25,6 @@ name: Quick match with temporary teams (no saved teams needed)
 - inputText: "Night Owls"
 - pressKey: Enter
 - waitForAnimationToEnd
-- tapOn:
-    id: quick-fill-b
 - tapOn:
     id: quick-create-b
 - assertVisible: "Street Kings"
@@ -50,3 +47,53 @@ name: Quick match with temporary teams (no saved teams needed)
     visible:
       id: sheet-start-innings
     timeout: 8000
+# type the striker, non-striker and opening bowler by name
+- tapOn:
+    id: opener-picker-input
+- inputText: "Sam"
+- tapOn:
+    id: opener-picker-add
+- tapOn:
+    id: opener-picker-input
+- inputText: "Tariq"
+- tapOn:
+    id: opener-picker-add
+- tapOn:
+    id: opener-picker-input
+- inputText: "Umar"
+- tapOn:
+    id: opener-picker-add
+- tapOn:
+    id: start-innings-confirm
+- extendedWaitUntil:
+    visible:
+      id: scoreboard
+    timeout: 8000
+- tapOn:
+    id: key-1
+# a wicket opens "Who's batting next?" on the scoring screen; add the new batter by name
+- tapOn:
+    id: key-wicket
+- tapOn:
+    id: dismissal-bowled
+- tapOn:
+    id: wicket-confirm
+- extendedWaitUntil:
+    visible:
+      id: sheet-batter
+    timeout: 8000
+- tapOn:
+    id: sheet-batter-picker-input
+- inputText: "Vikram"
+- tapOn:
+    id: sheet-batter-picker-add
+- assertVisible: "Vikram.*"
+- assertVisible:
+    id: score-wickets
+    text: "1"
+# the squad so far: three batters and one bowler, and a name can be corrected
+- tapOn:
+    id: live-squads
+- assertVisible:
+    id: sheet-squads
+- assertVisible: ".*of 11 players so far.*"

@@ -45,6 +45,10 @@ Data flow: **UI → store → service → (transaction) repository + engine → 
   `docs/SCORING_RULES.md` and unit tests. Never compute statistics in the UI; add them to `selectors`, `stats` or `analytics`.
 - The engine throws `EngineError(code, message)`; messages are shown to scorers, so write them for people.
 - Statistics come only from validated events. Super overs are excluded from career figures.
+- Squads: new matches are `squadMode: 'open'`. Players join their team when an event first names them
+  (up to `playersPerSide`); read live squads with `squadOf(state, teamId)`, never `state.setup.teamX`.
+  Quick-added players are passed to `matchService.record(id, event, newPlayers)` with `new:` placeholder ids.
+  Undo removes the last ball plus the selections it prompted (`core/engine/players.ts`).
 - Full rules: **docs/SCORING_RULES.md**. Database: **docs/DATABASE.md**. Design: **docs/DESIGN_SYSTEM.md**.
 
 ## Development standards

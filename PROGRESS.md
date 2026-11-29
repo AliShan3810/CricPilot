@@ -1,6 +1,6 @@
 # CricPilot: progress
 
-_Last updated: 2026-11-24_
+_Last updated: 2026-11-29_
 
 ## Status summary
 | Check | Result |
@@ -46,6 +46,20 @@ _Last updated: 2026-11-24_
 - [x] PDF scorecard, CSV (scorecard, ball-by-ball, careers), shareable result image, JSON backup and restore
 - [x] Settings: theme, animations (full / reduced / off, follows system), haptics, shot recording, data tools
 - [x] Themed confirmation dialogs, toasts, empty-state illustrations, accessibility labels and test IDs
+
+### Dynamic player registration (2026-11-29)
+- [x] Matches start without a squad: team names, rules, toss, then only the openers and opening bowler
+- [x] "Who's batting next?" after every wicket and "Who's bowling next?" after every over, on the scoring screen,
+      with search, recently played players, avatars, quick add by name and the bowling restrictions applied
+- [x] Open squads in the engine (`squadMode: 'open'`): players join as they are named, capped at `playersPerSide`;
+      undo / redo restore player assignments exactly; older matches keep fixed squads (migration v3)
+- [x] New players are created in the same transaction as the event that names them and saved to their team;
+      same-named players allowed; names can be corrected from the live squad sheet without touching stats
+- [x] One undo removes the last ball plus the selections it prompted; "Change incoming batter / bowler" fixes a wrong pick
+- [x] New rules: single batter (street cricket) and consecutive overs; optional squad step kept for teams that prepare
+- [x] Scoring keys are locked while a choice is pending; the pending choice survives an app restart
+- [ ] **Not yet verified on a device:** the new sheets, keyboard handling and the updated Maestro flows (03, 04, 08)
+      have not been run on a simulator. Jest covers the engine, pickers and database paths.
 
 ## Technical decisions
 - **Event sourcing.** Match state is always `replay(events)`, which makes undo, redo and corrections exact and

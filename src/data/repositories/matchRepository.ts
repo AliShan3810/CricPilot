@@ -27,6 +27,7 @@ export function toMatch(r: Row): MatchRecord {
     tossWinnerId: strOrNull(r.toss_winner_id),
     tossDecision: (strOrNull(r.toss_decision) as 'bat' | 'bowl' | null) ?? null,
     status: str(r.status) as MatchStatus,
+    squadMode: strOrNull(r.squad_mode) === 'open' ? 'open' : 'fixed',
     tournamentId: strOrNull(r.tournament_id),
     fixtureId: strOrNull(r.fixture_id),
     summary: parseJson<MatchSummary | null>(r.summary_json, null),
@@ -58,6 +59,7 @@ export interface NewMatchRow {
   scheduledAt: number | null;
   tournamentId?: string | null;
   fixtureId?: string | null;
+  squadMode?: 'fixed' | 'open';
 }
 
 export const matchRepository = {
@@ -65,9 +67,9 @@ export const matchRepository = {
     const id = newId('m_');
     const now = Date.now();
     await db.execute(
-      `INSERT INTO matches (id, title, format, rules_json, team_a_id, team_b_id, venue, scheduled_at, status, tournament_id, fixture_id, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?, 'scheduled', ?,?,?,?)`,
-      [id, m.title, m.rules.format, JSON.stringify(m.rules), m.teamAId, m.teamBId, m.venue, m.scheduledAt, m.tournamentId ?? null, m.fixtureId ?? null, now, now],
+      `INSERT INTO matches (id, title, format, rules_json, team_a_id, team_b_id, venue, scheduled_at, status, tournament_id, fixture_id, squad_mode, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?, 'scheduled', ?,?,?,?,?)`,
+      [id, m.title, m.rules.format, JSON.stringify(m.rules), m.teamAId, m.teamBId, m.venue, m.scheduledAt, m.tournamentId ?? null, m.fixtureId ?? null, m.squadMode ?? 'open', now, now],
     );
     return id;
   },
@@ -124,14 +126,26 @@ export const matchRepository = {
   },
 
   /* ----- players ----- */
-  async setPlayers(db: SqlExecutor, matchId: string, players: Omit<MatchPlayer, 'matchId'>[]): Promise<void> {
+  async setPlayers(db: SqlExecutor, matchId: string, players: Array<Omit<MatchPlayer, 'matchId' | 'inSetup'> & { inSetup?: boolean }>): Promise<void> {
     await db.execute(`DELETE FROM match_players WHERE match_id = ?`, [matchId]);
     for (const p of players) {
-      await db.execute(
-        `INSERT INTO match_players (match_id, team_id, player_id, batting_order, is_captain, is_keeper) VALUES (?,?,?,?,?,?)`,
-        [matchId, p.teamId, p.playerId, p.battingOrder, p.isCaptain ? 1 : 0, p.isKeeper ? 1 : 0],
-      );
+      await this.addPlayer(db, matchId, p);
     }
+  },
+
+  async addPlayer(db: SqlExecutor, matchId: string, p: Omit<MatchPlayer, 'matchId' | 'inSetup'> & { inSetup?: boolean }): Promise<void> {
+    await db.execute(
+      `INSERT INTO match_players (match_id, team_id, player_id, batting_order, is_captain, is_keeper, in_setup) VALUES (?,?,?,?,?,?,?)`,
+      [matchId, p.teamId, p.playerId, p.battingOrder, p.isCaptain ? 1 : 0, p.isKeeper ? 1 : 0, p.inSetup === false ? 0 : 1],
+    );
+  },
+
+  async updatePlayerOrder(db: SqlExecutor, matchId: string, playerId: string, battingOrder: number): Promise<void> {
+    await db.execute(`UPDATE match_players SET batting_order = ? WHERE match_id = ? AND player_id = ?`, [battingOrder, matchId, playerId]);
+  },
+
+  async removePlayer(db: SqlExecutor, matchId: string, playerId: string): Promise<void> {
+    await db.execute(`DELETE FROM match_players WHERE match_id = ? AND player_id = ? AND in_setup = 0`, [matchId, playerId]);
   },
 
   async getPlayers(db: SqlExecutor, matchId: string): Promise<MatchPlayer[]> {
@@ -146,6 +160,7 @@ export const matchRepository = {
       battingOrder: num(r.batting_order),
       isCaptain: num(r.is_captain) === 1,
       isKeeper: num(r.is_keeper) === 1,
+      inSetup: r.in_setup === undefined || r.in_setup === null ? true : num(r.in_setup) === 1,
     }));
   },
 
