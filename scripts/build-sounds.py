@@ -24,6 +24,8 @@ import sys
 import imageio_ffmpeg
 import numpy as np
 
+import utils.transport
+import utils.session
 FF = imageio_ffmpeg.get_ffmpeg_exe()
 SR = 44100
 OUT = os.path.join(os.path.dirname(__file__), '..', 'src', 'assets', 'sounds')
